@@ -1,5 +1,6 @@
 """Prompt-aware deterministic A2UI payloads used when an LLM is unavailable."""
 import re
+from datetime import date, timedelta
 from typing import Any, Dict, List
 
 
@@ -202,22 +203,226 @@ def _generate_storefront(prompt: str) -> Dict[str, Any]:
 
 
 def _generate_dashboard() -> Dict[str, Any]:
-    components = [
-        {"id": "root", "component": "Container", "props": {"maxWidth": "xl", "className": "p-8 space-y-8 bg-white"}, "children": ["header-row", "metrics-grid", "table-card"]},
-        {"id": "header-row", "component": "Row", "props": {"justify": "between", "align": "center"}, "children": ["header-title"]},
-        {"id": "header-title", "component": "Heading", "props": {"level": 1, "text": "Tổng quan hoạt động"}},
-        {"id": "metrics-grid", "component": "Grid", "props": {"cols": 3, "gap": "md"}, "children": ["metric-1", "metric-2", "metric-3"]},
-        {"id": "metric-1", "component": "MetricsCard", "props": {"label": "Tổng đơn hàng", "value": "128", "change": "+12%", "trend": "up"}},
-        {"id": "metric-2", "component": "MetricsCard", "props": {"label": "Doanh thu", "value": "₫84.5M", "change": "+8.4%", "trend": "up"}},
-        {"id": "metric-3", "component": "MetricsCard", "props": {"label": "Đang xử lý", "value": "16", "change": "-2", "trend": "down"}},
-        {"id": "table-card", "component": "Card", "props": {"title": "Hoạt động gần đây"}, "children": ["data-table"]},
-        {"id": "data-table", "component": "DataTable", "props": {"dataPath": "records", "searchable": True, "pageSize": 5, "columns": [{"key": "name", "title": "Tên"}, {"key": "status", "title": "Trạng thái", "type": "badge"}]}},
+    projects = [
+        {
+            "id": "project-1",
+            "title": "Nền tảng học trực tuyến",
+            "description": "Ra mắt trải nghiệm học tập mới cho học viên.",
+            "progress": 72,
+            "status": "Đang thực hiện",
+            "deadline": (date.today() + timedelta(days=12)).strftime("%d/%m/%Y"),
+            "members": [("An Nguyễn", "AN"), ("Minh Trần", "MT"), ("Linh Phạm", "LP")],
+        },
+        {
+            "id": "project-2",
+            "title": "Ứng dụng quản lý chi tiêu",
+            "description": "Hoàn thiện báo cáo và đồng bộ giao dịch.",
+            "progress": 48,
+            "status": "Cần theo dõi",
+            "deadline": (date.today() + timedelta(days=19)).strftime("%d/%m/%Y"),
+            "members": [("Hà Lê", "HL"), ("Quân Võ", "QV")],
+        },
+        {
+            "id": "project-3",
+            "title": "Website thương hiệu mới",
+            "description": "Chuẩn bị nội dung và bàn giao thiết kế.",
+            "progress": 91,
+            "status": "Gần hoàn tất",
+            "deadline": (date.today() + timedelta(days=5)).strftime("%d/%m/%Y"),
+            "members": [("Vy Đặng", "VĐ"), ("An Nguyễn", "AN")],
+        },
     ]
-    return _message("Tổng quan hoạt động", components, {
+
+    components: List[Dict[str, Any]] = [
+        {
+            "id": "root",
+            "component": "Container",
+            "props": {"maxWidth": "full", "className": "flex flex-col md:flex-row min-h-screen bg-zinc-50"},
+            "children": ["sidebar", "main-layout"],
+        },
+        {
+            "id": "sidebar",
+            "component": "Container",
+            "props": {"className": "border-r border-zinc-200 bg-white p-6 space-y-8 md:w-1/4 shrink-0"},
+            "children": ["sidebar-brand", "sidebar-nav"],
+        },
+        {"id": "sidebar-brand", "component": "Heading", "props": {"level": 3, "text": "Astryx Studio"}},
+        {
+            "id": "sidebar-nav",
+            "component": "Column",
+            "props": {"gap": "sm"},
+            "children": ["nav-overview", "nav-projects", "nav-analytics"],
+        },
+        {
+            "id": "nav-overview",
+            "component": "Button",
+            "props": {"label": "Tổng quan", "variant": "secondary", "size": "sm", "action": "scroll_to", "actionPayload": {"targetId": "metrics-grid"}},
+        },
+        {
+            "id": "nav-projects",
+            "component": "Button",
+            "props": {"label": "Dự án", "variant": "ghost", "size": "sm", "action": "scroll_to", "actionPayload": {"targetId": "projects-section"}},
+        },
+        {
+            "id": "nav-analytics",
+            "component": "Button",
+            "props": {"label": "Phân tích", "variant": "ghost", "size": "sm", "action": "scroll_to", "actionPayload": {"targetId": "chart-grid"}},
+        },
+        {
+            "id": "main-layout",
+            "component": "Container",
+            "props": {"className": "flex-1 min-w-0 p-6 md:p-8"},
+            "children": ["dashboard-header", "dashboard-content"],
+        },
+        {
+            "id": "dashboard-header",
+            "component": "Row",
+            "props": {"justify": "between", "align": "center", "gap": "md", "className": "mb-8"},
+            "children": ["header-copy", "header-action"],
+        },
+        {
+            "id": "header-copy",
+            "component": "Column",
+            "props": {"gap": "sm"},
+            "children": ["header-title", "header-description"],
+        },
+        {"id": "header-title", "component": "Heading", "props": {"level": 1, "text": "Không gian dự án"}},
+        {"id": "header-description", "component": "Text", "props": {"text": "Theo dõi tiến độ, thành viên và các mốc quan trọng."}},
+        {
+            "id": "header-action",
+            "component": "Button",
+            "props": {"label": "Xem dự án", "variant": "primary", "size": "md", "action": "scroll_to", "actionPayload": {"targetId": "projects-section"}},
+        },
+        {
+            "id": "dashboard-content",
+            "component": "Column",
+            "props": {"gap": "lg"},
+            "children": ["metrics-grid", "chart-grid", "projects-section", "activity-card"],
+        },
+        {
+            "id": "metrics-grid",
+            "component": "Grid",
+            "props": {"cols": {"base": 1, "sm": 2, "lg": 3}, "gap": "md"},
+            "children": ["metric-1", "metric-2", "metric-3"],
+        },
+        {"id": "metric-1", "component": "MetricsCard", "props": {"label": "Tổng dự án", "value": "12", "change": "+2 tháng này", "trend": "up"}},
+        {"id": "metric-2", "component": "MetricsCard", "props": {"label": "Đang thực hiện", "value": "8", "change": "67% tổng số", "trend": "up"}},
+        {"id": "metric-3", "component": "MetricsCard", "props": {"label": "Hoàn thành đúng hạn", "value": "94%", "change": "+6%", "trend": "up"}},
+        {
+            "id": "chart-grid",
+            "component": "Grid",
+            "props": {"cols": {"base": 1, "lg": 2}, "gap": "md"},
+            "children": ["weekly-chart", "status-chart"],
+        },
+        {
+            "id": "weekly-chart",
+            "component": "Chart",
+            "props": {"chartType": "bar", "title": "Tiến độ công việc theo tuần", "dataPath": "weeklyProgress", "labelKey": "week", "valueKey": "completed"},
+        },
+        {
+            "id": "status-chart",
+            "component": "Chart",
+            "props": {"chartType": "donut", "title": "Phân bổ công việc theo trạng thái", "dataPath": "statusDistribution", "labelKey": "status", "valueKey": "count"},
+        },
+        {
+            "id": "projects-section",
+            "component": "Column",
+            "props": {"gap": "md"},
+            "children": ["projects-heading", "project-grid"],
+        },
+        {"id": "projects-heading", "component": "Heading", "props": {"level": 2, "text": "Dự án nổi bật"}},
+        {
+            "id": "project-grid",
+            "component": "Grid",
+            "props": {"cols": {"base": 1, "lg": 2}, "gap": "md"},
+            "children": [project["id"] for project in projects],
+        },
+    ]
+
+    for project in projects:
+        project_id = project["id"]
+        row_id = f"{project_id}-meta"
+        progress_id = f"{project_id}-progress"
+        members_id = f"{project_id}-members"
+        status_variant = (
+            "warning" if project["status"] == "Cần theo dõi"
+            else "success" if project["status"] == "Gần hoàn tất"
+            else "default"
+        )
+        member_ids = [f"{project_id}-member-{index + 1}" for index in range(len(project["members"]))]
+        components.extend([
+            {
+                "id": project_id,
+                "component": "Card",
+                "props": {"title": project["title"], "description": project["description"]},
+                "children": [row_id, progress_id, members_id],
+            },
+            {
+                "id": row_id,
+                "component": "Row",
+                "props": {"justify": "between", "align": "center", "gap": "sm"},
+                "children": [f"{project_id}-status", f"{project_id}-deadline"],
+            },
+            {
+                "id": f"{project_id}-status",
+                "component": "Badge",
+                "props": {"label": project["status"], "variant": status_variant},
+            },
+            {"id": f"{project_id}-deadline", "component": "Text", "props": {"text": f"Hạn {project['deadline']}", "size": "xs"}},
+            {
+                "id": progress_id,
+                "component": "Progress",
+                "props": {"value": project["progress"], "label": "Tiến độ"},
+            },
+            {"id": members_id, "component": "Row", "props": {"gap": "sm"}, "children": member_ids},
+        ])
+        for index, (member_name, initials) in enumerate(project["members"]):
+            components.append({
+                "id": member_ids[index],
+                "component": "Avatar",
+                "props": {"name": member_name, "initials": initials},
+            })
+
+    components.extend([
+        {
+            "id": "activity-card",
+            "component": "Card",
+            "props": {"title": "Hoạt động gần đây"},
+            "children": ["data-table"],
+        },
+        {
+            "id": "data-table",
+            "component": "DataTable",
+            "props": {
+                "dataPath": "records",
+                "searchable": True,
+                "pageSize": 5,
+                "columns": [
+                    {"key": "name", "title": "Công việc"},
+                    {"key": "project", "title": "Dự án"},
+                    {"key": "status", "title": "Trạng thái", "type": "badge"},
+                ],
+            },
+        },
+    ])
+    return _message("Không gian dự án", components, {
+        "weeklyProgress": [
+            {"week": "Tuần 1", "completed": 12},
+            {"week": "Tuần 2", "completed": 18},
+            {"week": "Tuần 3", "completed": 15},
+            {"week": "Tuần 4", "completed": 24},
+            {"week": "Tuần 5", "completed": 21},
+            {"week": "Tuần 6", "completed": 28},
+        ],
+        "statusDistribution": [
+            {"status": "Hoàn thành", "count": 18},
+            {"status": "Đang thực hiện", "count": 12},
+            {"status": "Chưa bắt đầu", "count": 6},
+        ],
         "records": [
-            {"name": "Đơn hàng #1024", "status": "Hoàn tất"},
-            {"name": "Đơn hàng #1025", "status": "Đang xử lý"},
-            {"name": "Đơn hàng #1026", "status": "Đang giao"},
+            {"name": "Hoàn thiện luồng đăng ký", "project": "Học trực tuyến", "status": "Đang thực hiện"},
+            {"name": "Rà soát báo cáo tháng", "project": "Quản lý chi tiêu", "status": "Hoàn thành"},
+            {"name": "Duyệt bộ nhận diện", "project": "Website thương hiệu", "status": "Chờ duyệt"},
         ],
     })
 
@@ -264,31 +469,76 @@ def generate_deterministic(prompt: str) -> Dict[str, Any]:
     return _generate_generic_site(prompt)
 
 
-def generate_edit_delta(prompt: str, current_surface_id: str) -> Dict[str, Any]:
-    """Surgically update a known hero or CTA node."""
-    lowered = prompt.lower()
-    if "hero" in lowered or "tiêu đề" in lowered:
+def _ascii_fold(value: str) -> str:
+    import unicodedata
+    folded = "".join(
+        char for char in unicodedata.normalize("NFKD", value)
+        if not unicodedata.combining(char)
+    ).lower()
+    return folded.replace("đ", "d")
+
+
+def generate_edit_delta(prompt: str, current_surface_id: str, context: Dict[str, Any] | None = None) -> Dict[str, Any]:
+    """Surgically update a known node while retaining all unrelated state."""
+    lowered = _ascii_fold(prompt)
+    context = context or {}
+    ids = set(context.get("component_ids", []))
+    props_by_id = context.get("component_props", {}) or {}
+
+    def existing_node(target_id: str, fallback_component: str) -> Dict[str, Any]:
+        node = props_by_id.get(target_id, {})
+        props = dict(node.get("props", {}) or {})
+        component = node.get("component") or fallback_component
+        result: Dict[str, Any] = {"id": target_id, "component": component, "props": props}
+        return result
+
+    target_id = None
+    for candidate in ("btn-contact", "hero-title", "hero-subtitle", "hero-description", "cta-primary", "cta-secondary", "hero-cta", "contact-btn", "contact-title"):
+        if candidate in lowered:
+            target_id = candidate
+            break
+    if target_id is None:
+        if "tieu de" in lowered or "title" in lowered or "headline" in lowered or "hero" in lowered:
+            target_id = "hero-title"
+        elif "phu de" in lowered or "subtitle" in lowered:
+            target_id = "hero-subtitle"
+        elif "dat lich" in lowered or "lien he" in lowered or "contact" in lowered:
+            target_id = "btn-contact" if "btn-contact" in ids else "cta-primary"
+        elif "nut" in lowered or "cta" in lowered or "button" in lowered:
+            target_id = "cta-primary" if "cta-primary" in ids else "hero-cta"
+
+    if target_id and target_id in ids:
+        node = existing_node(target_id, "Button" if "btn" in target_id or "cta" in target_id else "Heading")
+        props = node["props"]
+
+        if "sang trong" in lowered or "luxury" in lowered or "cao cap" in lowered:
+            if node["component"] in ("Heading", "Text"):
+                props["text"] = "Nâng tầm trải nghiệm với phong cách sang trọng"
+        if "mau xam" in lowered or "gray" in lowered or "grey" in lowered:
+            if node["component"] == "Button":
+                props["variant"] = "secondary"
+        if "nen den" in lowered or "jet-black" in lowered or "den" in lowered:
+            if node["component"] == "Button":
+                props["variant"] = "primary"
+        if "outline" in lowered or "viền" in lowered:
+            if node["component"] == "Button":
+                props["variant"] = "outline"
+        if "ghost" in lowered:
+            if node["component"] == "Button":
+                props["variant"] = "ghost"
+
+        if " size sm" in f" {lowered} " or "kich thuoc nho" in lowered:
+            props["size"] = "sm"
+        elif " size lg" in f" {lowered} " or "kich thuoc lon" in lowered:
+            props["size"] = "lg"
+        elif " size md" in f" {lowered} " or "kich thuoc vua" in lowered:
+            props["size"] = "md"
+
         return {
             "version": "1.0",
             "updateComponents": {
                 "surfaceId": current_surface_id or "page-main",
-                "components": [{
-                    "id": "hero-title",
-                    "component": "Heading",
-                    "props": {"level": 1, "text": "Khám phá trải nghiệm mới"},
-                }],
-            },
-        }
-    if "cta" in lowered or "nút" in lowered:
-        return {
-            "version": "1.0",
-            "updateComponents": {
-                "surfaceId": current_surface_id or "page-main",
-                "components": [{
-                    "id": "cta-primary",
-                    "component": "Button",
-                    "props": {"label": "Đăng ký ngay hôm nay", "variant": "primary", "size": "md"},
-                }],
+                "components": [node],
             },
         }
     return {

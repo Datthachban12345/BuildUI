@@ -9,9 +9,13 @@ export interface PreviewViewProps {
   surface: SurfaceState | null;
   selectedId: ComponentId | null;
   onSelectComponent: (id: ComponentId | null) => void;
-  onAction?: (actionName: string, payload?: any) => void;
+  onAction?: (actionName: string, payload?: any, componentId?: string) => void;
   onUpdateDataModel?: (path: string, value: any) => void;
   isGenerating: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
 }
 
 export const PreviewView: React.FC<PreviewViewProps> = ({
@@ -21,6 +25,10 @@ export const PreviewView: React.FC<PreviewViewProps> = ({
   onAction,
   onUpdateDataModel,
   isGenerating,
+  onUndo,
+  onRedo,
+  canUndo,
+  canRedo,
 }) => {
   const {
     viewport,
@@ -44,6 +52,10 @@ export const PreviewView: React.FC<PreviewViewProps> = ({
         onZoomIn={zoomIn}
         onZoomOut={zoomOut}
         onResetZoom={resetZoom}
+        onUndo={onUndo}
+        onRedo={onRedo}
+        canUndo={canUndo}
+        canRedo={canRedo}
       />
 
       {/* Canvas Viewport Scroll Area */}

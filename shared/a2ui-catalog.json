@@ -1,0 +1,21 @@
+{
+  "id": "astryx-web-v1",
+  "components": {
+    "Container": "maxWidth: sm|md|lg|xl|full, paddingX: none|sm|md|lg, className",
+    "Row": "justify: start|center|end|between, align: start|center|end, gap: sm|md|lg, className",
+    "Column": "justify: start|center|end|between, align: start|center|end, gap: sm|md|lg, className",
+    "Grid": "cols: 1..4 or responsive map, gap: sm|md|lg, className",
+    "Heading": "level: 1..4, text, scale: sm|md|lg|xl|display, weight, tone, align, className",
+    "Text": "text, size: xs|sm|base|lg|xl, weight, tone, align, className",
+    "Image": "src, alt, ratio: wide|tall|square, fit: cover|contain, position, className",
+    "Button": "label, variant: primary|secondary|outline|ghost, size: sm|md|lg, action: navigate|submit_form|open_modal|scroll_to, actionPayload: object, className",
+    "Card": "title, description, variant: default|soft|outline|elevated, className, children",
+    "Badge": "label, variant: default|neutral|success|warning|danger, className",
+    "Input": "placeholder, type, dataPath, className",
+    "MetricsCard": "label, value, change, trend: up|down, className",
+    "DataTable": "dataPath, searchable, pageSize, columns, className",
+    "Chart": "chartType: bar|donut, title, dataPath, labelKey, valueKey, className",
+    "Progress": "value: 0..100, label, tone: default|accent|success, className",
+    "Avatar": "name, initials, className"
+  }
+}

@@ -35,6 +35,21 @@ Component catalog và renderer
 
 Backend không gửi HTML/JavaScript tùy ý để trình duyệt thực thi. Model trả về dữ liệu theo hợp đồng A2UI; validator kiểm tra dữ liệu trước khi frontend runtime render bằng các component đã đăng ký.
 
+## Layout dashboard và catalog A2UI
+
+Catalog dùng chung tại `shared/a2ui-catalog.json` để backend validator, prompt
+và TypeScript renderer đối chiếu cùng một danh sách component. Planner chỉ đưa
+ra hierarchy app-shell cho dashboard; các loại trang khác vẫn được chọn cấu
+trúc theo yêu cầu thay vì bị ép vào một template.
+
+Dashboard có thể dùng `Row`, `Column`, `Grid`, `Chart`, `Progress` và `Avatar`.
+`Chart` vẽ SVG trực tiếp, nhận mảng dữ liệu từ `createSurface.dataModel`, đồng
+thời validator xác nhận `dataPath`, `labelKey` và các giá trị số. Nếu prompt
+yêu cầu biểu đồ nhưng lần sinh đầu bỏ sót, agent thực hiện tối đa một lượt sửa
+có mục tiêu; output vẫn được kiểm tra composition và có thể phát cảnh báo nếu
+yêu cầu chưa được đáp ứng. Action `scroll_to` và `navigate` được xử lý trong
+workspace; action cần backend/ứng dụng chủ quản có thể nối qua `onSurfaceAction`.
+
 ## Cấu trúc repository
 
 ```text
@@ -84,7 +99,27 @@ pnpm run test:frontend
 
 # Tất cả kiểm thử hiện có
 pnpm test
+
+# Install Chromium once, then run browser end-to-end tests
+pnpm --dir frontend test:e2e:install
+pnpm run test:e2e
+
+# Run app and one benchmark sample from a single command
+npm run dev
+
+# Optionally run the standalone benchmark against an already-running backend
+pnpm run benchmark:agent
 ```
+
+The E2E suite launches deterministic backend and frontend servers and stops them
+when the run finishes. Run the agent benchmark while the backend is available;
+it uses the configured provider. Deterministic offline runs report token usage
+as unavailable because no model tokens are consumed or returned. OpenRouter
+requests do not set an output token cap; token usage is measured only.
+`npm run dev` starts the backend and frontend, runs one benchmark sample in the
+same terminal, then leaves the app running. Benchmark results appear under the
+`[BENCH]` prefix; OpenRouter usage is reported when available. Press Ctrl+C to
+stop both servers.
 
 ## Chạy ứng dụng
 

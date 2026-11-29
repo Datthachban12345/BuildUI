@@ -1,8 +1,8 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { SurfaceState, ComponentId, A2UIComponentNode, A2UIMessage } from '../a2ui/protocol/a2ui-types';
 import { A2UIRuntime } from '../a2ui/runtime/a2ui-runtime';
 import { ChatMessage } from './chat/chat-store';
-import type { ConsoleEventPayload, StreamChunk } from '../services/agent-api';
+import type { ConsoleEventPayload, MetricsPayload, StreamChunk } from '../services/agent-api';
 
 export type { ChatMessage } from './chat/chat-store';
 
@@ -20,12 +20,14 @@ function normalizeChunk(chunk: StreamChunk): {
   steps?: string[];
   message?: A2UIMessage;
   console?: ConsoleEventPayload;
+  metrics?: MetricsPayload;
 } {
   if ('type' in chunk) {
     if (chunk.type === 'text' && typeof chunk.payload === 'string') return { text: chunk.payload };
     if (chunk.type === 'steps' && Array.isArray(chunk.payload)) return { steps: chunk.payload };
     if (chunk.type === 'a2ui') return { message: chunk.payload as A2UIMessage };
     if (chunk.type === 'console' && isConsoleEventPayload(chunk.payload)) return { console: chunk.payload };
+    if (chunk.type === 'metrics' && isMetricsPayload(chunk.payload)) return { metrics: chunk.payload };
     return {};
   }
   const legacy = chunk as { text?: string; steps?: string[]; message?: A2UIMessage };
@@ -34,6 +36,10 @@ function normalizeChunk(chunk: StreamChunk): {
     steps: legacy.steps,
     message: legacy.message,
   };
+}
+
+function isMetricsPayload(value: unknown): value is MetricsPayload {
+  return Boolean(value && typeof value === 'object');
 }
 
 function isConsoleEventPayload(value: unknown): value is ConsoleEventPayload {
@@ -50,6 +56,74 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
   const [selectedId, setSelectedId] = useState<ComponentId | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const [undoStack, setUndoStack] = useState<SurfaceState[]>([]);
+  const [redoStack, setRedoStack] = useState<SurfaceState[]>([]);
+  const surfaceRef = useRef<SurfaceState | null>(null);
+
+  const cloneSurface = useCallback((value: SurfaceState | null): SurfaceState | null =>
+    value ? JSON.parse(JSON.stringify(value)) as SurfaceState : null,
+  []);
+
+  const commitSurface = useCallback((nextSurface: SurfaceState | null) => {
+    const current = surfaceRef.current;
+    if (JSON.stringify(current) === JSON.stringify(nextSurface)) return;
+    if (current) {
+      setUndoStack((stack) => [...stack.slice(-49), cloneSurface(current)!]);
+    }
+    setRedoStack([]);
+    surfaceRef.current = nextSurface;
+    setSurface(nextSurface);
+  }, [cloneSurface]);
+
+  const applyA2UIMessage = useCallback((message: A2UIMessage) => {
+    const nextSurface = A2UIRuntime.processMessage(message, surfaceRef.current);
+    if (nextSurface !== surfaceRef.current) commitSurface(nextSurface);
+  }, [commitSurface]);
+
+  const undo = useCallback(() => {
+    setUndoStack((stack) => {
+      if (!stack.length) return stack;
+      const previous = stack[stack.length - 1];
+      if (surfaceRef.current) {
+        setRedoStack((redo) => [...redo.slice(-49), cloneSurface(surfaceRef.current)!]);
+      }
+      surfaceRef.current = cloneSurface(previous);
+      setSurface(surfaceRef.current);
+      return stack.slice(0, -1);
+    });
+  }, [cloneSurface]);
+
+  const redo = useCallback(() => {
+    setRedoStack((stack) => {
+      if (!stack.length) return stack;
+      const next = stack[stack.length - 1];
+      if (surfaceRef.current) {
+        setUndoStack((undoItems) => [...undoItems.slice(-49), cloneSurface(surfaceRef.current)!]);
+      }
+      surfaceRef.current = cloneSurface(next);
+      setSurface(surfaceRef.current);
+      return stack.slice(0, -1);
+    });
+  }, [cloneSurface]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLowerCase();
+      if (key === 'z' && event.shiftKey) {
+        event.preventDefault();
+        redo();
+      } else if (key === 'z') {
+        event.preventDefault();
+        undo();
+      } else if (key === 'y') {
+        event.preventDefault();
+        redo();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [undo, redo]);
 
   // 1. Send Prompt to Agent
   const handleSendMessage = useCallback(async (prompt: string) => {
@@ -103,8 +177,21 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
               )
             );
           }
+          if (chunk.metrics) {
+            const metrics = chunk.metrics;
+            const message = [
+              metrics.first_a2ui_ms != null ? `First A2UI: ${metrics.first_a2ui_ms.toFixed(0)} ms` : '',
+              metrics.usage?.total_tokens != null ? `Tokens: ${metrics.usage.total_tokens}` :
+                metrics.estimated_tokens != null ? `Estimated tokens: ~${metrics.estimated_tokens}` : '',
+            ].filter(Boolean).join(' · ');
+            if (message) {
+              setMessages((prev) => prev.map((m) => m.id === agentMsgId
+                ? { ...m, console: [...(m.console || []), { level: 'info', message }] }
+                : m));
+            }
+          }
           if (chunk.message) {
-            setSurface((current) => A2UIRuntime.processMessage(chunk.message!, current));
+            applyA2UIMessage(chunk.message);
           }
         }
       );
@@ -127,7 +214,7 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
         prev.map((m) => (m.id === agentMsgId ? { ...m, isStreaming: false } : m))
       );
     }
-  }, [onSendPromptToBackend, surface]);
+  }, [onSendPromptToBackend, surface, applyA2UIMessage]);
 
   // 2. Direct property edit from Inspector
   const handleUpdateComponent = useCallback((updatedComp: A2UIComponentNode) => {
@@ -139,8 +226,8 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
         components: [updatedComp],
       },
     };
-    setSurface((current) => A2UIRuntime.processMessage(msg, current));
-  }, [surface]);
+    applyA2UIMessage(msg);
+  }, [surface, applyA2UIMessage]);
 
   // 3. Update reactive data model
   const handleUpdateDataModel = useCallback((path: string, value: any) => {
@@ -154,15 +241,15 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
         operation: 'set',
       },
     };
-    setSurface((current) => A2UIRuntime.processMessage(msg, current));
-  }, [surface]);
+    applyA2UIMessage(msg);
+  }, [surface, applyA2UIMessage]);
 
   // 4. Load fixture test
   const handleLoadFixture = useCallback(async (fixtureName: string) => {
     const fixture = await onLoadFixtureData(fixtureName);
     if (fixture) {
       const nextSurface = A2UIRuntime.processMessage(fixture, null);
-      setSurface(nextSurface);
+      commitSurface(nextSurface);
       setSelectedId(null);
       setMessages((prev) => [
         ...prev,
@@ -175,7 +262,7 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
         },
       ]);
     }
-  }, [onLoadFixtureData]);
+  }, [onLoadFixtureData, commitSurface]);
 
   return {
     surface,
@@ -187,5 +274,9 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
     handleUpdateComponent,
     handleUpdateDataModel,
     handleLoadFixture,
+    undo,
+    redo,
+    canUndo: undoStack.length > 0,
+    canRedo: redoStack.length > 0,
   };
 }

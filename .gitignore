@@ -5,6 +5,8 @@ node_modules/
 
 # Testing
 coverage/
+/frontend/test-results/
+/frontend/playwright-report/
 
 # Production build
 dist/

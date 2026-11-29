@@ -24,7 +24,7 @@ class DeterministicAdapter(ModelAdapter):
             return LLMResult(text=None, a2ui=generate_deterministic(prompt), provider=self.name)
         if intent == "edit_section":
             surface_id = (trimmed_context or {}).get("surface_id") or "page-main"
-            message = generate_edit_delta(prompt, surface_id)
+            message = generate_edit_delta(prompt, surface_id, trimmed_context)
             # A deterministic delta is possible only when its target node is known.
             ids = set((trimmed_context or {}).get("component_ids", []))
             if "updateComponents" in message:

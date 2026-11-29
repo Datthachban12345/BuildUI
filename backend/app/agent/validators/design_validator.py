@@ -7,6 +7,7 @@ and creative layouts with invented section ids pass the generic rules.
 from typing import Any, Dict, List
 
 from ..design.layout_patterns import select_pattern
+from ..planners.layout_planner import requested_chart_count
 
 
 _DASHBOARD_TERMS = ("dashboard", "analytics", "thống kê", "bảng điều khiển")
@@ -68,12 +69,11 @@ def assess_design_quality(message: Dict[str, Any], prompt: str) -> List[str]:
     is_commerce = prior.name == "commerce" or any(term in prompt_lower for term in _COMMERCE_TERMS)
     issues: List[str] = []
 
-    if not is_specialized and len(root_children) < 3:
+    if not is_specialized and not is_dashboard and len(root_children) < 3:
         issues.append(
             "Build at least three distinct top-level page sections appropriate to the request; "
             "avoid a single heading-plus-grid layout."
         )
-
     if not is_dashboard and not is_specialized:
         hero_sections = [
             section_id for section_id in root_children
@@ -101,47 +101,49 @@ def assess_design_quality(message: Dict[str, Any], prompt: str) -> List[str]:
         if not any(node.get("component") == "Button" for node in hero_nodes):
             issues.append("Add a visible, relevant call-to-action Button inside the hero.")
 
-    for section_id in root_children:
-        section = nodes[section_id]
-        if section.get("component") != "Container":
-            continue
-        props = section.get("props") or {}
-        class_name = str(props.get("className") or "")
-        has_vertical_rhythm = any(token.startswith(("py-", "pt-", "pb-")) for token in class_name.split())
-        # A section may use a named structural padding prop plus a class-based
-        # vertical rhythm; paddingX alone is horizontal and is not sufficient.
-        if not has_vertical_rhythm:
-            issues.append(f"Give top-level section '{section_id}' intentional vertical spacing.")
+    if not is_dashboard:
+        for section_id in root_children:
+            section = nodes[section_id]
+            if section.get("component") != "Container":
+                continue
+            props = section.get("props") or {}
+            class_name = str(props.get("className") or "")
+            has_vertical_rhythm = any(token.startswith(("py-", "pt-", "pb-")) for token in class_name.split())
+            # A section may use a named structural padding prop plus a class-based
+            # vertical rhythm; paddingX alone is horizontal and is not sufficient.
+            if not has_vertical_rhythm:
+                issues.append(f"Give top-level section '{section_id}' intentional vertical spacing.")
 
     section_layouts: Dict[tuple, List[str]] = {}
     section_spacing_prefixes = (
         "p-", "px-", "py-", "pt-", "pr-", "pb-", "pl-", "m-", "mx-", "my-",
         "mt-", "mr-", "mb-", "ml-", "gap-", "space-x-", "space-y-", "max-w-",
     )
-    for section_id in root_children:
-        section = nodes[section_id]
-        props = section.get("props") or {}
-        class_name = props.get("className")
-        class_tokens = class_name.split() if isinstance(class_name, str) else []
-        class_layout = tuple(sorted(
-            token.split(":")[-1]
-            for token in class_tokens
-            if token.split(":")[-1].startswith(section_spacing_prefixes)
-        ))
-        signature = (
-            class_layout,
-            props.get("maxWidth"),
-            props.get("paddingX"),
-        )
-        if class_layout or props.get("maxWidth") or props.get("paddingX"):
-            section_layouts.setdefault(signature, []).append(section_id)
-
-    for section_ids in section_layouts.values():
-        if len(section_ids) >= 3:
-            issues.append(
-                "Avoid repeating the same spacing and width settings across page sections "
-                f"{section_ids}; use compact navigation/footer spacing and role-specific section rhythm."
+    if not is_dashboard:
+        for section_id in root_children:
+            section = nodes[section_id]
+            props = section.get("props") or {}
+            class_name = props.get("className")
+            class_tokens = class_name.split() if isinstance(class_name, str) else []
+            class_layout = tuple(sorted(
+                token.split(":")[-1]
+                for token in class_tokens
+                if token.split(":")[-1].startswith(section_spacing_prefixes)
+            ))
+            signature = (
+                class_layout,
+                props.get("maxWidth"),
+                props.get("paddingX"),
             )
+            if class_layout or props.get("maxWidth") or props.get("paddingX"):
+                section_layouts.setdefault(signature, []).append(section_id)
+
+        for section_ids in section_layouts.values():
+            if len(section_ids) >= 3:
+                issues.append(
+                    "Avoid repeating the same spacing and width settings across page sections "
+                    f"{section_ids}; use compact navigation/footer spacing and role-specific section rhythm."
+                )
 
     for node in page_nodes:
         if node.get("component") != "Grid":
@@ -167,4 +169,61 @@ def assess_design_quality(message: Dict[str, Any], prompt: str) -> List[str]:
         if not any(token in visible_copy for token in ("giá", "price", "₫", "đồng", "$")):
             issues.append("Show product prices in visible card content, not only in dataModel.")
 
+    issues.extend(assess_required_feature_issues(message, prompt))
+    return issues
+
+
+def assess_required_feature_issues(message: Dict[str, Any], prompt: str) -> List[str]:
+    """Check dashboard shell and explicitly requested charts are renderable."""
+    surface = message.get("createSurface")
+    if not isinstance(surface, dict) or not isinstance(surface.get("components"), list):
+        return []
+    nodes = {
+        node["id"]: node
+        for node in surface["components"]
+        if isinstance(node, dict) and isinstance(node.get("id"), str)
+    }
+    prompt_prior, _ = select_pattern(prompt)
+    issues: List[str] = []
+    root = nodes.get("root")
+    root_children = [
+        nodes[child]
+        for child in (root.get("children") or []) if root and isinstance(child, str) and child in nodes
+    ] if root else []
+    if prompt_prior.name == "dashboard" and (
+        len(root_children) < 2
+        or any(node.get("component") != "Container" for node in root_children)
+    ):
+        issues.append(
+            "Compose the dashboard as a clear app shell with separate root-level "
+            "Container regions for navigation and the main workspace."
+        )
+
+    required_count = requested_chart_count(prompt)
+    if not required_count:
+        return issues
+
+    visible_nodes = _descendants("root", nodes) if "root" in nodes else []
+    chart_nodes = [
+        node for node in visible_nodes
+        if isinstance(node, dict) and node.get("component") == "Chart"
+    ]
+    if len(chart_nodes) < required_count:
+        issues.append(
+            f"The brief requests {required_count} chart(s), but the A2UI output contains "
+            f"{len(chart_nodes)} Chart component(s). Add the missing real, data-bound Chart component(s)."
+        )
+    chart_labels = " ".join(
+        " ".join(str((node.get("props") or {}).get(key, "")) for key in ("title", "dataPath", "id"))
+        for node in chart_nodes
+    ).lower()
+    lowered_prompt = prompt.lower()
+    if any(term in lowered_prompt for term in ("theo tuần", "weekly", "per week")) and not any(
+        term in chart_labels for term in ("tuần", "weekly", "week")
+    ):
+        issues.append("Include a clearly labeled weekly chart because the brief requests weekly trends.")
+    if any(term in lowered_prompt for term in ("phân bổ", "distribution", "by status")) and not any(
+        term in chart_labels for term in ("trạng thái", "status", "distribution", "phân bổ")
+    ):
+        issues.append("Include a clearly labeled status-distribution chart because the brief requests it.")
     return issues

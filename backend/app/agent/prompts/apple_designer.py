@@ -1,17 +1,17 @@
 """
-Apple Design Director - the single source of truth for aesthetic direction.
+Apple Design Director prompt and domain-aware generation instructions.
 
-The LLM must follow the canonical section id list so the block-wise Live
-Assembly (skeleton -> per-section updateComponents) can map each streamed
-block to a known canvas region.
+Canonical ids are recognizable Live Assembly anchors when they fit the brief;
+other page types may use a different hierarchy.
 """
 from typing import List
 
+from ..catalog import CATALOG_ID, catalog_prompt
 from ..design.layout_patterns import build_design_prior
+from ..planners.layout_planner import build_layout_plan
 
-# Canonical top-level section ids, in rendering order. The model MUST use
-# exactly these ids as direct children of "root" (drop ones that do not apply,
-# keep the order).
+# Canonical labels for common top-level sections, used by Live Assembly when
+# those sections are appropriate; they are not a mandatory page template.
 CANONICAL_SECTIONS: List[str] = [
     "navbar",
     "hero",
@@ -129,8 +129,10 @@ Never use arbitrary spacing values.
     tracking-{tight,normal,wide,wider,widest}, leading-{tight,snug,normal,relaxed},
     and md: variants of these
   * layout: flex, inline-flex, grid, block, hidden, relative, absolute,
-    flex-wrap, flex-1, grow, shrink, items-{start,center,end},
+    flex-wrap, flex-col, flex-row, flex-1, grow, shrink, min-h-screen, min-w-0,
+    items-{start,center,end},
     justify-{start,center,end,between,around}, w-full, w-{1/2,1/3,2/3,3/4},
+    w-1/4, md:w-1/4, md:flex-row, md:flex-col,
     h-full, mx-auto, my-auto, max-w-{sm,md,lg,xl,2xl,3xl,4xl,5xl,6xl,7xl},
     z-{0,10,20,50}, grid-cols-{1,2,3,4}, sm:grid-cols-{1,2,3,4},
     md:grid-cols-{1,2,3,4}, lg:grid-cols-{1,2,3,4}
@@ -154,47 +156,10 @@ Never use arbitrary spacing values.
   rhythm, backgrounds, borders, alignment, and child spacing.
 
 === COMPONENT CATALOG (Astryx, allowed props) ===
-- Container {
-    maxWidth: "sm|md|lg|xl|full",
-    paddingX: "none|sm|md|lg",
-    className
-  }
-- Row { justify: "start|center|end|between", align: "start|center|end",
-        gap: "sm|md|lg", className }
-- Grid {
-    cols: 1..4 OR { base?: 1..4, sm?: 1..4, md?: 1..4, lg?: 1..4 },
-    gap: "sm|md|lg", className
-  }
-- Heading {
-    level: 1..4, text, scale: "sm|md|lg|xl|display",
-    weight: "normal|medium|semibold|bold",
-    tone: "default|muted|accent|inverse",
-    align: "left|center|right", className
-  }
-- Text {
-    text, size: "xs|sm|base|lg|xl",
-    weight: "normal|medium|semibold",
-    tone: "default|muted|accent|inverse",
-    align: "left|center|right", className
-  }
-- Image {
-    src, alt, ratio: "wide|tall|square",
-    fit: "cover|contain",
-    position: "center|top|bottom|left|right",
-    className
-  }
-- Button { label, variant: "primary|secondary|outline|ghost", size: "sm|md|lg" }
-- Card {
-    title, description, variant: "default|soft|outline|elevated",
-    className, children?
-  }
-- Badge { label, variant }
-- Input { placeholder, type, dataPath }
-- MetricsCard { label, value, change, trend: "up|down" }
-- DataTable { dataPath, searchable, pageSize, columns: [{key, title, sortable?, type?}] }
+{{ASTRYX_CATALOG}}
 
 === STRUCTURE CONTRACT (mandatory - Live Assembly depends on it) ===
-- createSurface surfaceId is "page-main", catalogId is "astryx-web-v1".
+- createSurface surfaceId is "page-main", catalogId is "{{CATALOG_ID}}".
 - The "root" node is a Container whose direct children are top-level section
   Containers. Prefer these ids as recognizable Live Assembly anchors when they
   fit: ["navbar", "hero", "main-content", "pricing", "footer"]. They are
@@ -224,7 +189,11 @@ Never use arbitrary spacing values.
   <section-id>-<slug> (e.g. "hero-title", "hero-cta").
 - Do not force irrelevant sections into focused tools, dashboards, or account
   flows. For a full marketing/commerce website, create at least three distinct
-  content sections; do not stop at a heading followed by a grid.
+  content sections; do not stop at a heading followed by a grid. For dashboards,
+  use a task-oriented app shell rather than marketing sections: root Container
+  with sidebar and main-layout Containers; main-layout contains a header and
+  dashboard content. Layout primitives such as Row, Column and Grid express
+  their actual flex/grid relationships.
 
 === ART DIRECTION & COMPOSITION (mandatory for new websites) ===
 - First infer the site's audience, purpose, domain, and brand character from
@@ -271,7 +240,11 @@ class AppleDesignerPrompt:
 
     @staticmethod
     def system() -> str:
-        return APPLE_DESIGN_DIRECTOR_SYSTEM_PROMPT
+        return (
+            APPLE_DESIGN_DIRECTOR_SYSTEM_PROMPT
+            .replace("{{ASTRYX_CATALOG}}", catalog_prompt())
+            .replace("{{CATALOG_ID}}", CATALOG_ID)
+        )
 
     @staticmethod
     def generation_user_prompt(prompt: str) -> str:
@@ -283,6 +256,7 @@ class AppleDesignerPrompt:
             "print that analysis; use it to make the actual composition specific "
             "rather than a generic template.\n\n"
             f"{build_design_prior(prompt)}\n\n"
+            f"{build_layout_plan(prompt)}\n\n"
             "The design prior is advisory, not a template: you may invent new "
             "section ids, reorder sections, and create a composition not listed "
             "when that better serves the brief. Keep the root hierarchy valid, "

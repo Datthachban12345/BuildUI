@@ -1,5 +1,5 @@
 import React from 'react';
-import { Monitor, Tablet, Smartphone, ZoomIn, ZoomOut, Maximize2 } from 'lucide-react';
+import { Monitor, Tablet, Smartphone, ZoomIn, ZoomOut, Maximize2, Undo2, Redo2 } from 'lucide-react';
 import { ViewportMode } from './viewport-bar-store';
 
 export interface ViewportBarViewProps {
@@ -11,6 +11,10 @@ export interface ViewportBarViewProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onResetZoom: () => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
 }
 
 export const ViewportBarView: React.FC<ViewportBarViewProps> = ({
@@ -22,6 +26,10 @@ export const ViewportBarView: React.FC<ViewportBarViewProps> = ({
   onZoomIn,
   onZoomOut,
   onResetZoom,
+  onUndo,
+  onRedo,
+  canUndo = false,
+  canRedo = false,
 }) => {
   return (
     <div className="h-16 px-6 border-b border-zinc-200/80 bg-white/80 backdrop-blur-md flex items-center justify-between z-10 shrink-0">
@@ -76,6 +84,22 @@ export const ViewportBarView: React.FC<ViewportBarViewProps> = ({
 
       {/* Zoom Controls */}
       <div className="flex items-center gap-1.5 text-xs text-zinc-600 bg-zinc-100 px-3 py-1.5 rounded-full border border-zinc-200/60">
+        <button
+          onClick={onUndo}
+          disabled={!canUndo}
+          className="p-1 hover:text-zinc-950 transition disabled:opacity-30 disabled:cursor-not-allowed"
+          title="Hoàn tác (Ctrl+Z)"
+        >
+          <Undo2 className="w-3.5 h-3.5" />
+        </button>
+        <button
+          onClick={onRedo}
+          disabled={!canRedo}
+          className="p-1 hover:text-zinc-950 transition disabled:opacity-30 disabled:cursor-not-allowed"
+          title="Làm lại (Ctrl+Y)"
+        >
+          <Redo2 className="w-3.5 h-3.5" />
+        </button>
         <button onClick={onZoomOut} className="p-1 hover:text-zinc-950 transition" title="Thu nhỏ">
           <ZoomOut className="w-3.5 h-3.5" />
         </button>

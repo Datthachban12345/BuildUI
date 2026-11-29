@@ -30,6 +30,7 @@ class LLMResult:
     error: Optional[str] = None
     fallback_reason: Optional[str] = None
     quality_warnings: Optional[List[str]] = None
+    usage: Optional[Dict[str, int]] = None
 
 
 class ModelAdapter(ABC):

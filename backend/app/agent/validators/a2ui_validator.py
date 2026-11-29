@@ -1,21 +1,10 @@
 import re
+import math
 from typing import Dict, Any, List, Tuple, Optional
 
-ASTRYX_ALLOWED_COMPONENTS = {
-    "Container",
-    "Row",
-    "Column",
-    "Grid",
-    "Heading",
-    "Text",
-    "Button",
-    "Card",
-    "Badge",
-    "Input",
-    "DataTable",
-    "MetricsCard",
-    "Image",
-}
+from ..catalog import COMPONENTS
+
+ASTRYX_ALLOWED_COMPONENTS = frozenset(COMPONENTS)
 
 MAX_COMPONENTS_PER_SURFACE = 200
 
@@ -67,6 +56,8 @@ def _validate_component_props(component: Dict[str, Any]) -> Optional[str]:
         return f"Component '{component_id}' props must be an object"
     if "children" in props:
         return f"Component '{component_id}' must use the top-level children field"
+    if "actionPayload" in props and not isinstance(props["actionPayload"], dict):
+        return f"Component '{component_id}' actionPayload must be an object"
     if "className" in props and not isinstance(props["className"], str):
         return f"Component '{component_id}' className must be a string"
     if "className" in props:
@@ -83,13 +74,17 @@ def _validate_component_props(component: Dict[str, Any]) -> Optional[str]:
     string_props = {
         "Heading": ("text",),
         "Text": ("text",),
-        "Button": ("label", "variant", "size"),
+        "Button": ("label", "variant", "size", "action"),
         "Card": ("title", "description", "variant"),
         "Badge": ("label", "variant"),
         "Image": ("src", "alt", "ratio", "fit", "position"),
         "Container": ("maxWidth", "paddingX"),
         "Row": ("justify", "align", "gap"),
+        "Column": ("justify", "align", "gap"),
         "MetricsCard": ("label", "value", "change", "trend"),
+        "Chart": ("chartType", "dataPath", "labelKey", "valueKey", "title"),
+        "Progress": ("label", "tone"),
+        "Avatar": ("name", "initials"),
     }
     for prop_name in string_props.get(component_type, ()):
         if prop_name in props and not isinstance(props[prop_name], str):
@@ -123,6 +118,13 @@ def _validate_component_props(component: Dict[str, Any]) -> Optional[str]:
         if props.get("paddingX") is not None and props["paddingX"] not in {"none", "sm", "md", "lg"}:
             return f"Component '{component_id}' paddingX is not supported"
     elif component_type == "Row":
+        if props.get("justify") is not None and props["justify"] not in {"start", "center", "end", "between", "around"}:
+            return f"Component '{component_id}' justify is not supported"
+        if props.get("align") is not None and props["align"] not in {"start", "center", "end"}:
+            return f"Component '{component_id}' align is not supported"
+        if props.get("gap") is not None and props["gap"] not in {"sm", "md", "lg"}:
+            return f"Component '{component_id}' gap is not supported"
+    elif component_type == "Column":
         if props.get("justify") is not None and props["justify"] not in {"start", "center", "end", "between", "around"}:
             return f"Component '{component_id}' justify is not supported"
         if props.get("align") is not None and props["align"] not in {"start", "center", "end"}:
@@ -165,6 +167,51 @@ def _validate_component_props(component: Dict[str, Any]) -> Optional[str]:
     elif component_type == "Card":
         if props.get("variant") is not None and props["variant"] not in {"default", "soft", "outline", "elevated"}:
             return f"Component '{component_id}' variant is not supported"
+    elif component_type == "Badge":
+        if props.get("variant") is not None and props["variant"] not in {"default", "neutral", "success", "warning", "danger"}:
+            return f"Component '{component_id}' variant is not supported"
+    elif component_type == "Chart":
+        if props.get("chartType") not in {"bar", "donut"}:
+            return f"Component '{component_id}' chartType must be 'bar' or 'donut'"
+        for key in ("dataPath", "labelKey", "valueKey"):
+            if not isinstance(props.get(key), str) or not props[key]:
+                return f"Component '{component_id}' requires a non-empty '{key}'"
+    elif component_type == "Progress":
+        value = props.get("value")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 100:
+            return f"Component '{component_id}' value must be a number from 0 to 100"
+        if props.get("tone") is not None and props["tone"] not in {"default", "accent", "success"}:
+            return f"Component '{component_id}' tone is not supported"
+    elif component_type == "Avatar":
+        if not (isinstance(props.get("name"), str) and props["name"].strip()) and not (
+            isinstance(props.get("initials"), str) and props["initials"].strip()
+        ):
+            return f"Component '{component_id}' requires a non-empty name or initials"
+    return None
+
+
+def _validate_action(component: Dict[str, Any]) -> Optional[str]:
+    props = component.get("props")
+    if not isinstance(props, dict):
+        return None
+    action = props.get("action")
+    if action is None:
+        return None
+    component_id = component.get("id", "<unknown>")
+    if component.get("component") != "Button":
+        return f"Component '{component_id}' actions are only supported on Button"
+    if not isinstance(action, str) or action not in ALLOWED_ACTIONS:
+        return f"Action '{action}' is not in the allowed action set"
+    action_payload = props.get("actionPayload", {})
+    if action == "scroll_to" and not (
+        isinstance(action_payload.get("targetId"), str) and action_payload["targetId"]
+    ):
+        return f"Component '{component_id}' scroll_to action requires a targetId"
+    if action == "navigate" and not (
+        isinstance(action_payload.get("targetId"), str) and action_payload["targetId"]
+        or isinstance(action_payload.get("url"), str) and action_payload["url"]
+    ):
+        return f"Component '{component_id}' navigate action requires a targetId or url"
     return None
 
 
@@ -248,6 +295,9 @@ class A2UIValidator:
             props_error = _validate_component_props(comp)
             if props_error:
                 return False, props_error
+            action_error = _validate_action(comp)
+            if action_error:
+                return False, action_error
 
             children = comp.get("children")
             if children is not None and not isinstance(children, list):
@@ -270,6 +320,38 @@ class A2UIValidator:
                 if existing_parent and existing_parent != cid:
                     return False, f"Component '{child}' has multiple parents"
                 parent_by_child[child] = cid
+
+        data_model = payload.get("dataModel", {})
+        if not isinstance(data_model, dict):
+            return False, "createSurface dataModel must be an object"
+        for comp in components:
+            if comp.get("component") != "Chart":
+                continue
+            props = comp.get("props") or {}
+            records = data_model.get(props.get("dataPath"))
+            if not isinstance(records, list) or not records:
+                return False, f"Chart '{comp['id']}' dataPath must reference a non-empty dataModel array"
+            for record in records:
+                if not isinstance(record, dict) or props["labelKey"] not in record:
+                    return False, f"Chart '{comp['id']}' records must include labelKey '{props['labelKey']}'"
+                label = record[props["labelKey"]]
+                if (
+                    isinstance(label, bool)
+                    or not (
+                        isinstance(label, str) and label.strip()
+                        or isinstance(label, (int, float))
+                    )
+                    or isinstance(label, float) and not math.isfinite(label)
+                ):
+                    return False, f"Chart '{comp['id']}' labels must be non-empty strings or numbers"
+                value = record.get(props["valueKey"])
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or isinstance(value, float) and not math.isfinite(value)
+                    or value < 0
+                ):
+                    return False, f"Chart '{comp['id']}' values must be non-negative numbers at '{props['valueKey']}'"
 
         children_by_parent = {cid: children for cid, children in child_references}
 
@@ -311,9 +393,9 @@ class A2UIValidator:
             if props_error:
                 return False, props_error
 
-            action = comp.get("props", {}).get("action") if isinstance(comp.get("props"), dict) else None
-            if action is not None and action not in ALLOWED_ACTIONS:
-                return False, f"Action '{action}' is not in the allowed action set"
+            action_error = _validate_action(comp)
+            if action_error:
+                return False, action_error
 
         return True, None
 

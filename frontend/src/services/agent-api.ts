@@ -7,7 +7,15 @@ export type StreamEvent =
   | { type: 'steps'; payload: string[] }
   | { type: 'a2ui'; payload: A2UIMessage }
   | { type: 'console'; payload: ConsoleEventPayload }
+  | { type: 'metrics'; payload: MetricsPayload }
   | { type: string; payload: unknown };
+
+export interface MetricsPayload {
+  provider?: string;
+  usage?: Record<string, number>;
+  first_a2ui_ms?: number;
+  estimated_tokens?: number;
+}
 
 export interface ConsoleEventPayload {
   level: 'info' | 'success' | 'warning' | 'error';

@@ -69,6 +69,7 @@ safelist.push(
   'relative', 'absolute', 'fixed', 'sticky',
   'overflow-hidden', 'overflow-auto', 'overflow-x-auto', 'overflow-x-scroll',
   'flex-wrap', 'flex-nowrap', 'flex-col', 'flex-row', 'flex-1', 'grow', 'shrink',
+  'min-h-screen', 'min-w-0',
   'items-start', 'items-center', 'items-end',
   'justify-start', 'justify-center', 'justify-end', 'justify-between', 'justify-around',
   'w-full', 'h-full', 'h-auto', 'w-auto', 'w-fit',
@@ -82,7 +83,7 @@ safelist.push(
   'sm:grid-cols-1', 'sm:grid-cols-2', 'sm:grid-cols-3', 'sm:grid-cols-4',
   'md:grid-cols-1', 'md:grid-cols-2', 'md:grid-cols-3', 'md:grid-cols-4',
   'lg:grid-cols-1', 'lg:grid-cols-2', 'lg:grid-cols-3', 'lg:grid-cols-4',
-  'md:flex-row', 'md:flex-col',
+  'md:flex-row', 'md:flex-col', 'md:w-1/4',
 );
 
 // Responsive type + spacing variants the prompt recommends
@@ -90,7 +91,7 @@ safelist.push(
   'md:text-2xl', 'md:text-3xl', 'md:text-4xl', 'md:text-5xl', 'md:text-6xl',
   'lg:text-3xl', 'lg:text-4xl', 'lg:text-5xl',
   'md:py-12', 'md:py-16', 'md:py-24', 'md:px-12', 'md:px-16',
-  'md:space-y-8', 'md:gap-8', 'md:w-1/2', 'md:w-2/3', 'md:w-3/4',
+  'md:space-y-8', 'md:gap-8', 'md:p-8', 'md:w-1/2', 'md:w-2/3', 'md:w-3/4',
   'w-1/2', 'w-1/3', 'w-2/3', 'w-3/4', 'w-1/4', 'w-full', 'w-auto',
 );
 

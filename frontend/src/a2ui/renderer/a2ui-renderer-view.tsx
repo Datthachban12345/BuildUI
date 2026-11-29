@@ -6,7 +6,7 @@ interface A2UIRendererProps {
   surface: SurfaceState;
   selectedId: ComponentId | null;
   onSelectComponent: (id: ComponentId | null) => void;
-  onAction?: (actionName: string, payload?: any) => void;
+  onAction?: (actionName: string, payload?: any, componentId?: string) => void;
   onUpdateDataModel?: (path: string, value: any) => void;
   /** While true, section containers awaiting their Live Assembly block shimmer. */
   isGenerating?: boolean;
@@ -32,7 +32,9 @@ export const A2UIRendererView: React.FC<A2UIRendererProps> = ({
     const node: A2UIComponentNode | undefined = surface.components[nodeId];
     if (!node) return null;
 
-    const ComponentImpl = ASTRYX_REGISTRY[node.component];
+    const ComponentImpl = Object.prototype.hasOwnProperty.call(ASTRYX_REGISTRY, node.component)
+      ? ASTRYX_REGISTRY[node.component as keyof typeof ASTRYX_REGISTRY]
+      : undefined;
     const isSelected = selectedId === node.id;
 
     const childElements = node.children?.map(childId => renderNode(childId));

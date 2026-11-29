@@ -119,7 +119,25 @@ export class A2UIRuntime {
 
       const updatedMap = { ...currentState.components };
       for (const comp of payload.components) {
-        updatedMap[comp.id] = comp;
+        const existing = updatedMap[comp.id];
+        if (!existing) {
+          updatedMap[comp.id] = comp;
+          continue;
+        }
+        updatedMap[comp.id] = {
+          ...existing,
+          ...comp,
+          props: {
+            ...(existing.props || {}),
+            ...(comp.props || {}),
+          },
+          children:
+            Array.isArray(comp.children)
+              ? [...new Set(comp.children)]
+              : existing.children
+                ? [...existing.children]
+                : undefined,
+        };
       }
       const normalized = this.normalizeComponentTree(Object.values(updatedMap));
 

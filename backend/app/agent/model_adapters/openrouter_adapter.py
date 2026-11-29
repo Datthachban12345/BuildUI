@@ -9,14 +9,18 @@ from .base import LLMResult, ModelAdapter, ProgressCallback
 from ..prompts.apple_designer import AppleDesignerPrompt
 from ..sanitizers import normalize_component_class_name, sanitize_message
 from ..validators.a2ui_validator import ASTRYX_ALLOWED_COMPONENTS
-from ..validators.design_validator import assess_design_quality
+from ..validators.design_validator import assess_design_quality, assess_required_feature_issues
 from ..design.layout_patterns import select_pattern
+from ..planners.layout_planner import requested_chart_count
 
 # UI-producing intents must return an A2UI envelope; the free model pool picks
 # an upstream model at random, so we retry with a corrective prompt when it
 # hallucinates a non-A2UI schema.
 _UI_INTENTS = {"generate_new", "edit_section", "change_theme"}
-_MAX_ATTEMPTS = int(os.getenv("OPENROUTER_MAX_ATTEMPTS", "3"))
+# Default to one pass. Explicitly requested chart generation may use one
+# additional focused repair pass, never an open-ended retry loop.
+_MAX_ATTEMPTS = 1
+_MAX_SEMANTIC_REPAIR_ATTEMPTS = 2
 _ACTION_KEYS = ("createSurface", "updateComponents", "updateDataModel")
 
 _COMPONENT_ALIASES = {
@@ -52,6 +56,10 @@ _COMPONENT_ALIASES = {
     "cta": "Button",
     "searchinput": "Input",
     "textfield": "Input",
+    "barchart": "Chart",
+    "donutchart": "Chart",
+    "progressbar": "Progress",
+    "useravatar": "Avatar",
 }
 
 
@@ -94,6 +102,12 @@ def _resolve_component_type(component: Any, props: Dict[str, Any]) -> Optional[s
         return "Button"
     if any(word in normalized for word in ("grid", "list")):
         return "Grid"
+    if "chart" in normalized:
+        return "Chart"
+    if "progress" in normalized:
+        return "Progress"
+    if "avatar" in normalized or "member" in normalized:
+        return "Avatar"
     if any(word in normalized for word in ("container", "layout", "section", "wrapper")):
         return "Container"
 
@@ -115,7 +129,10 @@ def _has_visible_content(message: Dict[str, Any]) -> bool:
         return False
     by_id = {c.get("id"): c for c in surface["components"]
              if isinstance(c, dict) and isinstance(c.get("id"), str)}
-    leaves = {"Heading", "Text", "Button", "Card", "Badge", "Input", "DataTable", "MetricsCard", "Image"}
+    leaves = {
+        "Heading", "Text", "Button", "Card", "Badge", "Input",
+        "DataTable", "MetricsCard", "Image", "Chart", "Progress", "Avatar",
+    }
     pending, visited = ["root"], set()
     while pending:
         node_id = pending.pop()
@@ -167,8 +184,22 @@ def _normalize_create_surface(message: Dict[str, Any]) -> Dict[str, Any]:
         node_id = component.get("id")
         raw_props = component.get("props")
         props = dict(raw_props) if isinstance(raw_props, dict) else {}
+        # Free-form providers often emit schema fields beside `props`. Fold
+        # those fields into the canonical props object before resolving the
+        # catalog component, so placeholders become Inputs and Heading.level
+        # remains visible to downstream validators.
+        for key in (
+            "level", "placeholder", "dataPath", "label", "text",
+            "title", "description", "variant", "chartType", "labelKey",
+            "valueKey", "value", "initials", "name", "action",
+            "actionPayload", "size", "tone",
+        ):
+            if key in component and key not in props:
+                props[key] = component[key]
         raw_type = component.get("component") or component.get("type") or component.get("name")
         node_type = _resolve_component_type(raw_type, props)
+        if ("placeholder" in component or "dataPath" in component) and node_type == "Text":
+            node_type = "Input"
         if node_type is None and node_id == "root":
             node_type = "Container"
         raw_children = component.get("children")
@@ -310,7 +341,9 @@ def _normalize_create_surface(message: Dict[str, Any]) -> Dict[str, Any]:
         if best:
             return best
         for section in section_ids:
-            if any(node_id.startswith(prefix) for prefix in section_prefixes[section]):
+            if node_id != section and any(
+                node_id.startswith(prefix) for prefix in section_prefixes[section]
+            ):
                 return section
         return None
 
@@ -327,6 +360,9 @@ def _normalize_create_surface(message: Dict[str, Any]) -> Dict[str, Any]:
     # Recover common layout groups that are semantically expressed in ids but
     # not always wired by free models. These are conservative: only add an
     # edge when the group exists and is currently empty/under-specified.
+    authored_root_children = list(
+        (component_by_id.get("root") or {}).get("children") or []
+    )
     group_rules = {
         "-inner": lambda node_id: [candidate for candidate in component_by_id
             if candidate.startswith(node_id.rsplit("-inner", 1)[0] + "-")
@@ -375,23 +411,18 @@ def _normalize_create_surface(message: Dict[str, Any]) -> Dict[str, Any]:
             root["children"] = top_level_ids
         components.insert(0, root)
     else:
+        authored = [
+            node_id for node_id in authored_root_children
+            if node_id in component_by_id and node_id != "root"
+        ]
+        if authored:
+            top_level_ids = [node_id for node_id in authored if parent_of(node_id) is None]
+        else:
+            top_level_ids = [
+                node_id for node_id in top_level_ids
+                if parent_of(node_id) is None
+            ]
         component_by_id["root"]["children"] = top_level_ids
-
-    # Normalize props the Astryx renderers do not understand: paddingX and
-    # responsive col objects become concrete tokens; purely decorative
-    # metadata is dropped. "align" is kept - Row renders it.
-    for component in components:
-        props = component.get("props")
-        if not isinstance(props, dict):
-            continue
-        cols = props.get("cols")
-        if isinstance(cols, dict):
-            props["cols"] = cols.get("lg") or cols.get("base") or 3
-        padding = {"sm": "px-4", "md": "px-6", "lg": "px-8"}.get(props.get("paddingX"))
-        if padding:
-            props["className"] = f"{padding} {props.get('className') or ''}".strip()
-        for key in ("paddingX", "scale", "weight", "tone"):
-            props.pop(key, None)
 
     # `children` is the canonical tree edge. If a model also listed every node
     # under root, prefer the more specific nested parent and remove duplicate
@@ -636,10 +667,6 @@ class OpenRouterAdapter(ModelAdapter):
         self.model = os.getenv("OPENROUTER_MODEL", DEFAULT_MODEL)
         self.base_url = os.getenv("OPENROUTER_BASE_URL", DEFAULT_BASE_URL).rstrip("/")
         self.timeout = DEFAULT_TIMEOUT
-        # No output token cap by default: the request omits max_tokens unless the
-        # user pins one via OPENROUTER_MAX_TOKENS (helps on tight paid budgets).
-        raw_max_tokens = os.getenv("OPENROUTER_MAX_TOKENS", "").strip()
-        self.max_tokens = int(raw_max_tokens) if raw_max_tokens else None
 
     async def available(self) -> bool:
         return bool(self.api_key)
@@ -673,25 +700,30 @@ class OpenRouterAdapter(ModelAdapter):
             "X-Title": "BuildUI Agent Harness",
         }
         last_error = "unknown"
-        best_quality_candidate: Optional[Dict[str, Any]] = None
-        best_quality_warnings: Optional[List[str]] = None
+        total_usage: Dict[str, int] = {}
+        attempt_limit = (
+            _MAX_SEMANTIC_REPAIR_ATTEMPTS
+            if intent == "generate_new"
+            and (requested_chart_count(prompt) > 0 or select_pattern(prompt)[0].name == "dashboard")
+            else _MAX_ATTEMPTS
+        )
 
-        for attempt in range(1, _MAX_ATTEMPTS + 1):
+        for attempt in range(1, attempt_limit + 1):
             body: Dict[str, Any] = {
                 "model": self.model,
                 "messages": history,
                 "temperature": 0.4,
                 "response_format": {"type": "json_object"},
                 "stream": True,
+                "stream_options": {"include_usage": True},
             }
-            if self.max_tokens:
-                body["max_tokens"] = self.max_tokens
             try:
                 streamed_raw = ""
                 streamed_reasoning = ""
                 parsed_components: List[Dict[str, Any]] = []
                 previous_nodes: Dict[str, Dict[str, Any]] = {}
                 progress_started = False
+                attempt_usage: Optional[Dict[str, int]] = None
                 async with httpx.AsyncClient(timeout=self.timeout) as client:
                     async with client.stream(
                         "POST",
@@ -721,6 +753,13 @@ class OpenRouterAdapter(ModelAdapter):
                                     chunk = json.loads(data)
                                 except json.JSONDecodeError:
                                     continue
+                                raw_usage = chunk.get("usage")
+                                if isinstance(raw_usage, dict):
+                                    attempt_usage = {
+                                        key: value
+                                        for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+                                        if isinstance((value := raw_usage.get(key)), int)
+                                    }
                                 choices = chunk.get("choices")
                                 if not isinstance(choices, list) or not choices:
                                     continue
@@ -774,33 +813,32 @@ class OpenRouterAdapter(ModelAdapter):
                                 reasoning = delta.get("reasoning")
                                 if isinstance(reasoning, str):
                                     streamed_reasoning += reasoning
+                if attempt_usage:
+                    for key, value in attempt_usage.items():
+                        total_usage[key] = total_usage.get(key, 0) + value
             except httpx.HTTPError as exc:
                 last_error = f"network error: {exc}"
-                await asyncio.sleep(2 * attempt)
-                continue
+                return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error)
 
             if res.status_code == 429 or res.status_code >= 500:
                 last_error = f"HTTP {res.status_code}: {response_body[:200]}"
-                await asyncio.sleep(2 * attempt)
-                continue
+                return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error)
             if res.status_code != 200:
                 return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=f"HTTP {res.status_code}: {response_body[:200]}")
 
             raw = streamed_raw or streamed_reasoning or None
             if raw is None:
                 last_error = "OpenRouter returned an empty completion (likely token cap)"
-                history.append(self._corrective_turn(last_error, intent=intent))
-                continue
+                return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error)
 
             try:
                 parsed = json.loads(_strip_code_fences(raw))
             except json.JSONDecodeError as exc:
                 last_error = f"Invalid JSON from model: {exc}"
-                history.append(self._corrective_turn(last_error, raw, intent=intent))
-                continue
+                return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error)
 
             if intent == "chat_inquiry":
-                return LLMResult(text=str(parsed.get("answer") or parsed.get("text") or raw).strip(), a2ui=None, provider=self.name)
+                return LLMResult(text=str(parsed.get("answer") or parsed.get("text") or raw).strip(), a2ui=None, provider=self.name, usage=total_usage or None)
 
             if _is_a2ui_envelope(parsed):
                 if "createSurface" in parsed:
@@ -810,37 +848,30 @@ class OpenRouterAdapter(ModelAdapter):
                         # Ask it to render the actual sections instead of
                         # hard-coding a template over its work.
                         last_error = "createSurface has no visible content"
-                        history.append(self._corrective_turn(
-                            "createSurface has no visible content - the surface only has "
-                            "empty layout containers; add real Heading/Text/Button/Card "
-                            "content in each section",
-                            intent=intent,
-                        ))
-                        continue
+                        return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error)
                     if intent == "generate_new":
                         quality_warnings = assess_design_quality(parsed, prompt)
                         if quality_warnings:
-                            if (
-                                best_quality_warnings is None
-                                or len(quality_warnings) < len(best_quality_warnings)
-                            ):
-                                best_quality_candidate = parsed
-                                best_quality_warnings = quality_warnings
+                            required_feature_issues = assess_required_feature_issues(parsed, prompt)
+                            if required_feature_issues and attempt < attempt_limit:
+                                last_error = "Required UI features missing: " + "; ".join(required_feature_issues)
+                                history.append(
+                                    self._corrective_turn(last_error, raw, intent=intent)
+                                )
+                                continue
                             last_error = "Design quality review: " + "; ".join(quality_warnings)
-                            history.append(self._corrective_turn(last_error, raw, intent=intent))
-                            continue
-                return LLMResult(text=None, a2ui=parsed, provider=self.name)
+                            return LLMResult(
+                                text=None,
+                                a2ui=parsed,
+                                provider=self.name,
+                                quality_warnings=quality_warnings,
+                                usage=total_usage or None,
+                            )
+                return LLMResult(text=None, a2ui=parsed, provider=self.name, usage=total_usage or None)
 
             last_error = "Model output is not a valid A2UI v1.0 envelope"
-            history.append(self._corrective_turn(last_error, raw, intent=intent))
+            return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error)
 
-        if best_quality_candidate is not None:
-            return LLMResult(
-                text=None,
-                a2ui=best_quality_candidate,
-                provider=self.name,
-                quality_warnings=best_quality_warnings,
-            )
         return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error)
 
     def _corrective_turn(

@@ -40,24 +40,33 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {/* Fixture Test Dropdown */}
         <div className="relative group">
           <button
+            type="button"
             onClick={() => setIsFixtureMenuOpen(!isFixtureMenuOpen)}
-            title="Load Deterministic Fixture"
-            className="px-2.5 py-1.5 rounded-full bg-zinc-100 hover:bg-zinc-200/70 text-zinc-700 transition flex items-center gap-1.5 text-xs font-medium border border-zinc-200/60"
+            aria-expanded={isFixtureMenuOpen}
+            aria-haspopup="menu"
+            className="btn-relative px-2.5 py-1.5 rounded-full bg-zinc-100 hover:bg-zinc-200/70 text-zinc-700 transition flex items-center gap-1.5 text-xs font-medium border border-zinc-200/60"
           >
             <Code2 className="w-3.5 h-3.5 text-zinc-600" />
             <span>Mẫu thử</span>
           </button>
-          <div className="absolute right-0 top-full mt-2 w-56 bg-white border border-zinc-200 rounded-2xl shadow-xl p-1.5 hidden group-hover:block z-50">
+          <div
+            role="menu"
+            className={`absolute right-0 top-full mt-2 w-56 bg-white border border-zinc-200 rounded-2xl shadow-xl p-1.5 ${isFixtureMenuOpen ? 'block' : 'hidden'} z-50`}
+          >
             <div className="text-[10px] font-semibold text-zinc-400 uppercase tracking-wider px-2.5 py-1.5">Offline Fixtures</div>
             <button
-              onClick={() => onLoadFixture('landing_page')}
+              type="button"
+              role="menuitem"
+              onClick={() => { onLoadFixture('landing_page'); setIsFixtureMenuOpen(false); }}
               className="w-full text-left px-2.5 py-2 rounded-xl text-xs text-zinc-800 hover:bg-zinc-100 transition flex items-center gap-2"
             >
               <span>📷</span>
               <span>Minimalist Studio</span>
             </button>
             <button
-              onClick={() => onLoadFixture('data_table')}
+              type="button"
+              role="menuitem"
+              onClick={() => { onLoadFixture('data_table'); setIsFixtureMenuOpen(false); }}
               className="w-full text-left px-2.5 py-2 rounded-xl text-xs text-zinc-800 hover:bg-zinc-100 transition flex items-center gap-2"
             >
               <span>📊</span>

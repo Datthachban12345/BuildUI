@@ -13,11 +13,13 @@ export interface WorkspaceViewProps {
     onStreamChunk: (chunk: StreamChunk) => void
   ) => Promise<void>;
   onLoadFixtureData: (fixtureName: string) => Promise<A2UIMessage | null>;
+  onSurfaceAction?: (actionName: string, payload: any, componentId: string) => void;
 }
 
 export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   onSendPromptToBackend,
   onLoadFixtureData,
+  onSurfaceAction,
 }) => {
   const {
     surface,
@@ -29,10 +31,52 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
     handleUpdateComponent,
     handleUpdateDataModel,
     handleLoadFixture,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
   } = useWorkspaceStore({
     onSendPromptToBackend,
     onLoadFixtureData,
   });
+
+  const handleSurfaceAction = React.useCallback((
+    actionName: string,
+    payload: any,
+    componentId?: string,
+  ) => {
+    const targetId = typeof payload?.targetId === 'string' ? payload.targetId : undefined;
+    if ((actionName === 'scroll_to' || actionName === 'navigate') && targetId) {
+      const target = Array.from(document.querySelectorAll<HTMLElement>('[data-a2ui-wrapper]'))
+        .find((element) => element.dataset.a2uiWrapper === targetId);
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+      console.warn(`[A2UI] Action target "${targetId}" was not found.`);
+      return;
+    }
+
+    if (actionName === 'navigate' && typeof payload?.url === 'string') {
+      try {
+        const destination = new URL(payload.url, window.location.href);
+        if (destination.protocol === 'http:' || destination.protocol === 'https:') {
+          window.open(destination.href, '_blank', 'noopener,noreferrer');
+          return;
+        }
+        console.warn(`[A2UI] Refused unsupported navigation protocol "${destination.protocol}".`);
+      } catch (error) {
+        console.warn('[A2UI] Refused invalid navigation URL.', error);
+      }
+      return;
+    }
+
+    if (onSurfaceAction) {
+      onSurfaceAction(actionName, payload, componentId || '');
+      return;
+    }
+    console.warn(`[A2UI] No host handler is registered for action "${actionName}".`);
+  }, [onSurfaceAction]);
 
   return (
     <div className="flex w-screen h-screen overflow-hidden bg-[#f5f5f7] text-zinc-900 font-sans">
@@ -49,8 +93,13 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         surface={surface}
         selectedId={selectedId}
         onSelectComponent={setSelectedId}
+        onAction={handleSurfaceAction}
         onUpdateDataModel={handleUpdateDataModel}
         isGenerating={isGenerating}
+        onUndo={undo}
+        onRedo={redo}
+        canUndo={canUndo}
+        canRedo={canRedo}
       />
 
       {/* 3. Right Property Inspector Drawer */}

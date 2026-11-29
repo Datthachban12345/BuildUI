@@ -35,7 +35,7 @@ PATTERNS: Tuple[LayoutPrior, ...] = (
         ("Image", "Card", "Input", "Button", "Grid"),
         ("service-led landing page", "visual hero plus compact booking panel", "availability-first flow"),
         ("burying the form", "large pricing table when a short service list is enough")),
-    LayoutPrior("saas", ("saas", "phần mềm", "ứng dụng", "platform", "subscription", "dashboard"),
+    LayoutPrior("saas", ("saas", "phần mềm", "ứng dụng", "platform", "subscription"),
         ("communicate product value quickly", "differentiate capabilities by user outcome"),
         ("Heading", "Text", "Card", "Grid", "MetricsCard", "Button"),
         ("product-led hero", "outcome-driven feature sections", "metrics plus workflow proof"),
@@ -47,9 +47,9 @@ PATTERNS: Tuple[LayoutPrior, ...] = (
         ("generic SaaS pricing", "dense data table for a short menu")),
     LayoutPrior("dashboard", ("dashboard", "analytics", "thống kê", "bảng điều khiển", "báo cáo"),
         ("prioritize scanning and task completion", "make important changes and next actions legible"),
-        ("MetricsCard", "DataTable", "Card", "Grid", "Input", "Button"),
-        ("summary metrics then detail", "task-focused workspace", "table with contextual actions"),
-        ("marketing hero", "decorative cards without actionable data")),
+        ("Row", "Column", "Grid", "MetricsCard", "Chart", "Progress", "Avatar", "DataTable", "Button"),
+        ("sidebar beside a main workspace", "summary metrics followed by real data-bound charts", "project cards with progress and members"),
+        ("marketing hero", "decorative cards without actionable data"), threshold=1),
 )
 
 GENERIC_PRIOR = LayoutPrior("creative", (),
@@ -61,6 +61,10 @@ GENERIC_PRIOR = LayoutPrior("creative", (),
 
 def select_pattern(prompt: str) -> Tuple[LayoutPrior, int]:
     text = prompt.lower()
+    dashboard = PATTERNS[-1]
+    dashboard_score = sum(1 for signal in dashboard.signals if signal in text)
+    if dashboard_score:
+        return dashboard, dashboard_score
     scores = [(sum(1 for signal in pattern.signals if signal in text), pattern) for pattern in PATTERNS]
     score, best = max(scores, key=lambda item: item[0], default=(0, GENERIC_PRIOR))
     if score < best.threshold:

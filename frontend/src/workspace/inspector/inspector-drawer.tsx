@@ -135,6 +135,23 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
           </div>
         )}
 
+        {'size' in props && (
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-medium text-zinc-700">
+              Kích thước
+            </label>
+            <select
+              value={props.size || 'md'}
+              onChange={(e) => handlePropChange('size', e.target.value)}
+              className="w-full bg-zinc-50 focus:bg-white border border-zinc-200 focus:border-zinc-400 rounded-xl px-3.5 py-2.5 text-zinc-900 outline-none transition"
+            >
+              <option value="sm">Small (sm)</option>
+              <option value="md">Medium (md)</option>
+              <option value="lg">Large (lg)</option>
+            </select>
+          </div>
+        )}
+
         {'placeholder' in props && (
           <div className="space-y-1.5">
             <label className="text-[11px] font-medium text-zinc-700">

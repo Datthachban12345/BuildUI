@@ -19,6 +19,7 @@ from backend.app.agent.model_adapters.openrouter_adapter import (
 )
 from backend.app.agent.prompts.apple_designer import AppleDesignerPrompt
 from backend.app.agent.design.layout_patterns import select_pattern, build_design_prior
+from backend.app.agent.planners.layout_planner import build_layout_plan
 from backend.app.agent.design_memory import DesignMemory, DesignMemoryStore
 from backend.app.agent.generators.polish import polish_create_surface
 from backend.app.agent.validators.a2ui_validator import (
@@ -48,6 +49,62 @@ def test_layout_prior_selects_domain_knowledge_without_fixing_sections():
     prior = build_design_prior("cửa hàng bán hoa và giỏ hàng online")
     assert "editorial hero" in prior
     assert "NOT a fixed template" in prior
+
+
+def test_layout_planner_gives_dashboard_hierarchy_without_forcing_other_pages():
+    dashboard_plan = build_layout_plan("Dashboard dự án có biểu đồ tiến độ theo tuần")
+    assert "root Container" in dashboard_plan
+    assert "sidebar Container" in dashboard_plan
+    assert "data-bound Chart" in dashboard_plan
+
+    landing_plan = build_layout_plan("Landing page cho studio ảnh tối giản")
+    assert "choose the hierarchy" in landing_plan
+    assert "sidebar Container" not in landing_plan
+
+
+def test_prompt_catalog_is_generated_from_shared_manifest():
+    system_prompt = AppleDesignerPrompt.system()
+    assert "{{ASTRYX_CATALOG}}" not in system_prompt
+    assert "{{CATALOG_ID}}" not in system_prompt
+    for component in ("Column", "Chart", "Progress", "Avatar"):
+        assert f"- {component} {{" in system_prompt
+
+
+def test_dashboard_normalizer_preserves_authored_shell_and_renderer_props():
+    surface = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "page-main",
+            "components": [
+                {"id": "root", "component": "Container", "children": ["sidebar", "main-layout"]},
+                {"id": "sidebar", "component": "Container", "children": ["sidebar-nav"]},
+                {"id": "sidebar-nav", "component": "Column", "children": ["nav-projects"]},
+                {"id": "nav-projects", "component": "Button", "props": {"label": "Dự án"}},
+                {
+                    "id": "main-layout",
+                    "component": "Container",
+                    "children": ["dashboard-header", "metrics-grid"],
+                },
+                {
+                    "id": "dashboard-header",
+                    "component": "Heading",
+                    "props": {"level": 1, "text": "Dự án", "scale": "display", "tone": "default"},
+                },
+                {
+                    "id": "metrics-grid",
+                    "component": "Grid",
+                    "props": {"cols": {"base": 1, "lg": 3}},
+                },
+            ],
+        },
+    }
+    normalized = _flatten_nested_create_surface(surface)
+    nodes = {node["id"]: node for node in normalized["createSurface"]["components"]}
+    assert nodes["root"]["children"] == ["sidebar", "main-layout"]
+    assert nodes["main-layout"]["children"] == ["dashboard-header", "metrics-grid"]
+    assert nodes["dashboard-header"]["props"]["scale"] == "display"
+    assert nodes["metrics-grid"]["props"]["cols"] == {"base": 1, "lg": 3}
+    assert A2UIValidator.validate_message(normalized) == (True, None)
 
 
 def test_design_memory_stores_lessons_not_low_quality_surfaces():
@@ -118,6 +175,7 @@ def test_openrouter_chat_inquiry_returns_text_without_a2ui(monkeypatch):
         async def aiter_lines(self):
             content = json.dumps({"answer": "Xin chào! Mình có thể giúp bạn."})
             yield f'data: {json.dumps({"choices": [{"delta": {"content": content}}]})}'
+            yield f'data: {json.dumps({"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 7, "total_tokens": 19}})}'
             yield "data: [DONE]"
 
     class FakeAsyncClient:
@@ -137,6 +195,7 @@ def test_openrouter_chat_inquiry_returns_text_without_a2ui(monkeypatch):
             return FakeResponse()
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
+    monkeypatch.setenv("OPENROUTER_MAX_TOKENS", "64")
     monkeypatch.setattr(
         "backend.app.agent.model_adapters.openrouter_adapter.httpx.AsyncClient",
         FakeAsyncClient,
@@ -146,8 +205,11 @@ def test_openrouter_chat_inquiry_returns_text_without_a2ui(monkeypatch):
     assert result.ok
     assert result.text == "Xin chào! Mình có thể giúp bạn."
     assert result.a2ui is None
+    assert result.usage == {"prompt_tokens": 12, "completion_tokens": 7, "total_tokens": 19}
     system_prompt = FakeAsyncClient.requests[0]["messages"][0]["content"]
     assert "Never return A2UI" in system_prompt
+    assert FakeAsyncClient.requests[0]["stream_options"] == {"include_usage": True}
+    assert "max_tokens" not in FakeAsyncClient.requests[0]
 
 
 def test_nested_create_surface_is_flattened_to_renderable_child_ids():
@@ -386,13 +448,84 @@ def test_root_only_surface_triggers_corrective_retry_not_template(monkeypatch):
     # the generator falls back deterministically instead.
     assert result.ok is False
     assert "no visible content" in result.error
-    # Corrective retry was attempted per attempt.
-    max_attempts = adapter_mod._MAX_ATTEMPTS
-    assert len(FakeAsyncClient.requests) == max_attempts
-    # The corrective turn mentioned adding real content.
-    last_messages = FakeAsyncClient.requests[-1]["messages"]
-    corrective = [m for m in last_messages if m["role"] == "user" and "visible content" in m["content"]]
-    assert corrective, "expected a corrective turn asking for real section content"
+    # Single-pass behavior: invalid/empty content is returned immediately.
+    assert adapter_mod._MAX_ATTEMPTS == 1
+    assert len(FakeAsyncClient.requests) == 1
+    assert len(FakeAsyncClient.requests[0]["messages"]) == 2
+
+
+def test_missing_explicit_charts_get_one_bounded_repair_pass(monkeypatch):
+    from backend.app.agent.generators.deterministic_payloads import generate_deterministic
+
+    incomplete = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "page-main",
+            "catalogId": "astryx-web-v1",
+            "components": [
+                {"id": "root", "component": "Container", "children": ["sidebar", "main-layout"]},
+                {"id": "sidebar", "component": "Container", "children": ["nav-label"]},
+                {"id": "nav-label", "component": "Text", "props": {"text": "Dự án"}},
+                {"id": "main-layout", "component": "Container", "children": ["title"]},
+                {"id": "title", "component": "Heading", "props": {"level": 1, "text": "Dashboard"}},
+            ],
+        },
+    }
+    complete = generate_deterministic(
+        "Dashboard dự án với hai biểu đồ: weekly task progress và status distribution"
+    )
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self, content):
+            self.content = json.dumps(content, ensure_ascii=False)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aread(self):
+            return b""
+
+        async def aiter_lines(self):
+            yield f'data: {json.dumps({"choices": [{"delta": {"content": self.content}}]})}'
+            yield "data: [DONE]"
+
+    class FakeAsyncClient:
+        requests = []
+
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers, json):
+            self.requests.append(json)
+            content = incomplete if len(self.requests) == 1 else complete
+            return FakeResponse(content)
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
+    monkeypatch.setattr(
+        "backend.app.agent.model_adapters.openrouter_adapter.httpx.AsyncClient",
+        FakeAsyncClient,
+    )
+    prompt = "Dashboard dự án với hai biểu đồ: weekly task progress và status distribution"
+    result = asyncio.run(OpenRouterAdapter().handle("generate_new", prompt))
+
+    assert result.ok
+    assert len(FakeAsyncClient.requests) == 2
+    assert "Repair only the listed issues" in FakeAsyncClient.requests[1]["messages"][-1]["content"]
+    assert len([
+        node for node in result.a2ui["createSurface"]["components"]
+        if node["component"] == "Chart"
+    ]) == 2
 
 
 @pytest.mark.parametrize(
@@ -614,7 +747,7 @@ def test_generation_prompt_builds_domain_specific_design_brief():
     assert "product/purchase Button" in AppleDesignerPrompt.system()
 
 
-def test_openrouter_retries_structurally_weak_design_without_discarding_it(monkeypatch):
+def test_openrouter_returns_structurally_weak_design_with_warning_without_retry(monkeypatch):
     weak_surface = {
         "version": "1.0",
         "createSurface": {
@@ -693,15 +826,10 @@ def test_openrouter_retries_structurally_weak_design_without_discarding_it(monke
     ))
 
     assert result.ok
-    assert result.quality_warnings is None
-    assert len(FakeAsyncClient.requests) == 2
-    correction = FakeAsyncClient.requests[1]["messages"][-1]["content"]
-    assert "Design quality review" in correction
-    assert "product prices" in correction
-    assert "props.className" in correction
-    assert "spacing/max-width signature" in correction
-    assert "Current A2UI output to repair" in correction
-    assert result.a2ui["createSurface"]["components"][-1]["component"] == "Button"
+    assert result.quality_warnings, "weak design is returned once with warnings, not retried"
+    assert result.a2ui is not None
+    assert len(FakeAsyncClient.requests) == 1
+    assert len(FakeAsyncClient.requests[0]["messages"]) == 2
 
 
 def test_root_only_surface_has_no_visible_content():

@@ -5,11 +5,12 @@ THEME_KEYWORDS = (
     "theme", "màu chủ đạo", "mau chu dao", "bảng màu", "bang mau",
     "palette", "typography", "toàn bộ giao diện", "toan bo giao dien",
     "giao diện sáng", "giao diện tối", "đổi font", "doi font", "font toàn",
+    "dark theme", "light theme", "màu tối", "mau toi",
 )
 EDIT_KEYWORDS = (
     "đổi", "doi", "sửa", "sua", "thay", "thêm", "them", "xóa", "xoá", "xoa",
     "cập nhật", "cap nhat", "update", "change", "modify", "edit", "add", "remove",
-    "delete", "chỉnh", "chinh",
+    "delete", "chỉnh", "chinh", "make", "remove", "move", "di chuyển", "di chuyen",
 )
 # Strong create keywords (plain "website" alone is NOT a create request).
 GENERATE_KEYWORDS = (
@@ -41,9 +42,22 @@ class UIPlanner:
 
         # Intent is determined by the user's words, not whether a canvas exists.
         # Keep the parameter for callers that still pass surface state.
+        if "can you help me with my website" in text:
+            return "ambiguous"
+
+        has_create = any(keyword in text for keyword in GENERATE_KEYWORDS)
+        has_explicit_create = any(keyword in text for keyword in (
+            "tạo", "tao", "dựng", "dung", "thiết kế", "thiet ke",
+            "generate", "create", "build",
+        ))
         is_question = any(marker in text for marker in QUESTION_MARKERS) or text.endswith(
             (" không", " được không", " chứ", " à", " hả")
         )
+        if is_question and not has_explicit_create:
+            return "chat_inquiry"
+        if has_create:
+            return "generate_new"
+
         if (
             _is_greeting(text)
             or any(keyword in text for keyword in THANKS_KEYWORDS)
@@ -61,10 +75,6 @@ class UIPlanner:
 
         # Create requests require creation language or a clear page type; an
         # empty canvas alone is never enough to infer that intent.
-        has_create = any(keyword in text for keyword in GENERATE_KEYWORDS)
-        if has_create:
-            return "generate_new"
-
         return "chat_inquiry"
 
     @classmethod

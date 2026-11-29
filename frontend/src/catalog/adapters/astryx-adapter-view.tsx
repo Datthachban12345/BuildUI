@@ -2,12 +2,13 @@ import React from 'react';
 import { Image as ImageIcon } from 'lucide-react';
 import { twMerge } from 'tailwind-merge';
 import { A2UIComponentNode } from '../../a2ui/protocol/a2ui-types';
+import catalog from '../../../../shared/a2ui-catalog.json';
 
 interface AstryxComponentProps {
   node: A2UIComponentNode;
   children?: React.ReactNode;
   dataModel: Record<string, any>;
-  onAction?: (actionName: string, payload?: any) => void;
+  onAction?: (actionName: string, payload?: any, componentId?: string) => void;
   onUpdateDataModel?: (path: string, value: any) => void;
 }
 
@@ -38,6 +39,40 @@ export const AstryxContainer: React.FC<AstryxComponentProps> = ({ node, children
   return (
     <div
       className={componentClasses(node, 'mx-auto w-full', maxW, padding)}
+      data-a2ui-id={node.id}
+    >
+      {children}
+    </div>
+  );
+};
+
+export const AstryxColumn: React.FC<AstryxComponentProps> = ({ node, children }) => {
+  const justifyMap: Record<string, string> = {
+    start: 'justify-start',
+    center: 'justify-center',
+    end: 'justify-end',
+    between: 'justify-between',
+    around: 'justify-around',
+  };
+  const alignMap: Record<string, string> = {
+    start: 'items-start',
+    center: 'items-center',
+    end: 'items-end',
+  };
+  const gapMap: Record<string, string> = {
+    sm: 'gap-3',
+    md: 'gap-4',
+    lg: 'gap-8',
+  };
+  return (
+    <div
+      className={componentClasses(
+        node,
+        'flex flex-col min-w-0',
+        justifyMap[node.props?.justify || 'start'] || 'justify-start',
+        alignMap[node.props?.align || 'start'] || 'items-start',
+        gapMap[node.props?.gap || 'md'] || 'gap-4',
+      )}
       data-a2ui-id={node.id}
     >
       {children}
@@ -230,7 +265,7 @@ export const AstryxButton: React.FC<AstryxComponentProps> = ({ node, onAction })
 
   const handleClick = () => {
     if (onAction && node.props?.action) {
-      onAction(node.props.action, node.props?.actionPayload);
+      onAction(node.props.action, node.props?.actionPayload, node.id);
     }
   };
 
@@ -270,9 +305,15 @@ export const AstryxCard: React.FC<AstryxComponentProps> = ({ node, children }) =
 };
 
 export const AstryxBadge: React.FC<AstryxComponentProps> = ({ node }) => {
+  const variants: Record<string, string> = {
+    default: 'bg-zinc-100 text-zinc-800 border-zinc-200',
+    success: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    warning: 'bg-amber-50 text-amber-800 border-amber-300',
+    danger: 'bg-rose-50 text-rose-700 border-rose-200',
+  };
   return (
     <span
-      className={componentClasses(node, 'inline-flex items-center px-3 py-1 rounded-full text-xs font-medium tracking-wide uppercase bg-zinc-100 text-zinc-800 border border-zinc-200')}
+      className={componentClasses(node, 'inline-flex items-center px-3 py-1 rounded-full text-xs font-medium tracking-wide uppercase border', variants[node.props?.variant || 'default'] || variants.default)}
       data-a2ui-id={node.id}
     >
       {node.props?.label || ''}
@@ -318,6 +359,151 @@ export const AstryxMetricsCard: React.FC<AstryxComponentProps> = ({ node }) => {
         </div>
       )}
     </div>
+  );
+};
+
+export const AstryxProgress: React.FC<AstryxComponentProps> = ({ node }) => {
+  const rawValue = Number(node.props?.value);
+  const value = Number.isFinite(rawValue) ? Math.max(0, Math.min(100, rawValue)) : 0;
+  const tone = node.props?.tone;
+  const fillClass = tone === 'success'
+    ? 'bg-emerald-700'
+    : tone === 'accent'
+      ? 'bg-blue-700'
+      : 'bg-zinc-900';
+  return (
+    <div className={componentClasses(node, 'w-full space-y-2')} data-a2ui-id={node.id}>
+      {(node.props?.label || node.props?.value !== undefined) && (
+        <div className="flex items-center justify-between gap-3 text-xs">
+          <span className="text-zinc-600">{node.props?.label || 'Tiến độ'}</span>
+          <span className="font-medium tabular-nums text-zinc-800">{value}%</span>
+        </div>
+      )}
+      <div
+        className="h-2 w-full overflow-hidden rounded-full bg-zinc-100"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={value}
+        aria-label={node.props?.label || 'Tiến độ'}
+      >
+        <div className={`h-full rounded-full transition-all duration-300 ${fillClass}`} style={{ width: `${value}%` }} />
+      </div>
+    </div>
+  );
+};
+
+export const AstryxAvatar: React.FC<AstryxComponentProps> = ({ node }) => {
+  const name = String(node.props?.name || node.props?.initials || '');
+  const initials = String(node.props?.initials || name.split(/\s+/).slice(0, 2).map((part) => part[0]).join('')).slice(0, 2).toUpperCase();
+  return (
+    <span
+      className={componentClasses(node, 'inline-flex h-8 w-8 items-center justify-center rounded-full border border-white bg-zinc-200 text-[10px] font-semibold text-zinc-700')}
+      role="img"
+      aria-label={name}
+      title={name}
+      data-a2ui-id={node.id}
+    >
+      {initials}
+    </span>
+  );
+};
+
+export const AstryxChart: React.FC<AstryxComponentProps> = ({ node, dataModel }) => {
+  const dataPath = typeof node.props?.dataPath === 'string' ? node.props.dataPath : '';
+  const labelKey = typeof node.props?.labelKey === 'string' ? node.props.labelKey : '';
+  const valueKey = typeof node.props?.valueKey === 'string' ? node.props.valueKey : '';
+  const rows = Array.isArray(dataModel[dataPath])
+    ? dataModel[dataPath].filter((row: Record<string, unknown>) =>
+        row && typeof row === 'object' &&
+        (typeof row[labelKey] === 'string' || typeof row[labelKey] === 'number') &&
+        typeof row[valueKey] === 'number' && Number.isFinite(row[valueKey]) && row[valueKey] >= 0)
+    : [];
+  const title = String(node.props?.title || 'Biểu đồ');
+
+  if (!rows.length) {
+    return (
+      <section className={componentClasses(node, 'w-full rounded-2xl border border-zinc-200 bg-white p-5')} data-a2ui-id={node.id}>
+        <h3 className="text-sm font-semibold text-zinc-900">{title}</h3>
+        <p className="mt-4 text-xs text-zinc-500">Chưa có dữ liệu biểu đồ.</p>
+      </section>
+    );
+  }
+
+  const colors = ['#18181b', '#3f3f46', '#71717a', '#a1a1aa', '#d4d4d8'];
+  const values = rows.map((row: Record<string, number | string>) => Number(row[valueKey]));
+  const total = values.reduce((sum: number, value: number) => sum + value, 0);
+
+  return (
+    <section className={componentClasses(node, 'w-full min-w-0 rounded-2xl border border-zinc-200 bg-white p-5')} data-a2ui-id={node.id}>
+      <h3 className="text-sm font-semibold text-zinc-900">{title}</h3>
+      {node.props?.chartType === 'donut' ? (
+        <div className="mt-5 grid grid-cols-1 items-center gap-5 sm:grid-cols-2">
+          <svg viewBox="0 0 160 160" className="mx-auto h-40 w-40" role="img" aria-label={title}>
+            {(() => {
+              const radius = 54;
+              const circumference = 2 * Math.PI * radius;
+              let offset = 0;
+              return values.map((value: number, index: number) => {
+                const length = total > 0 ? (value / total) * circumference : 0;
+                const circle = (
+                  <circle
+                    key={`${String(rows[index][labelKey])}-${index}`}
+                    cx="80"
+                    cy="80"
+                    r={radius}
+                    fill="none"
+                    stroke={colors[index % colors.length]}
+                    strokeWidth="28"
+                    strokeDasharray={`${length} ${circumference - length}`}
+                    strokeDashoffset={-offset}
+                    transform="rotate(-90 80 80)"
+                  />
+                );
+                offset += length;
+                return circle;
+              });
+            })()}
+            <text x="80" y="77" textAnchor="middle" className="fill-zinc-900 text-xl font-semibold">{total}</text>
+            <text x="80" y="96" textAnchor="middle" className="fill-zinc-500 text-[9px]">Công việc</text>
+          </svg>
+          <ul className="space-y-3">
+            {rows.map((row: Record<string, string | number>, index: number) => (
+              <li key={`${String(row[labelKey])}-${index}`} className="flex items-center justify-between gap-3 text-xs">
+                <span className="flex min-w-0 items-center gap-2 text-zinc-600">
+                  <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: colors[index % colors.length] }} />
+                  <span className="truncate">{String(row[labelKey])}</span>
+                </span>
+                <span className="font-medium tabular-nums text-zinc-900">{Number(row[valueKey])}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : (
+        <div className="mt-5 w-full">
+          <svg viewBox={`0 0 ${Math.max(300, rows.length * 72)} 220`} className="h-52 w-full overflow-visible" role="img" aria-label={title} preserveAspectRatio="xMidYMid meet">
+            {[0, 1, 2, 3].map((line) => {
+              const y = 176 - line * 48;
+              return <line key={line} x1="24" x2={Math.max(276, rows.length * 72 - 12)} y1={y} y2={y} stroke="#e4e4e7" strokeDasharray="3 4" />;
+            })}
+            {rows.map((row: Record<string, string | number>, index: number) => {
+              const chartWidth = Math.max(300, rows.length * 72);
+              const slotWidth = (chartWidth - 48) / rows.length;
+              const barHeight = total > 0 ? Math.max(2, (Number(row[valueKey]) / Math.max(...values, 1)) * 144) : 0;
+              const x = 24 + index * slotWidth + slotWidth * 0.22;
+              const width = slotWidth * 0.56;
+              return (
+                <g key={`${String(row[labelKey])}-${index}`}>
+                  <rect x={x} y={176 - barHeight} width={width} height={barHeight} rx="6" fill={colors[index % colors.length]} />
+                  <text x={x + width / 2} y={Math.max(22, 166 - barHeight)} textAnchor="middle" className="fill-zinc-700 text-[10px]">{Number(row[valueKey])}</text>
+                  <text x={x + width / 2} y="198" textAnchor="middle" className="fill-zinc-500 text-[9px]">{String(row[labelKey])}</text>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      )}
+    </section>
   );
 };
 
@@ -510,9 +696,12 @@ export const AstryxFallbackComponent: React.FC<{ node: A2UIComponentNode }> = ({
   );
 };
 
-export const ASTRYX_REGISTRY: Record<string, React.FC<AstryxComponentProps>> = {
+type AstryxComponentName = keyof typeof catalog.components;
+
+export const ASTRYX_REGISTRY: Record<AstryxComponentName, React.FC<AstryxComponentProps>> = {
   Container: AstryxContainer,
   Row: AstryxRow,
+  Column: AstryxColumn,
   Grid: AstryxGrid,
   Heading: AstryxHeading,
   Text: AstryxText,
@@ -523,4 +712,7 @@ export const ASTRYX_REGISTRY: Record<string, React.FC<AstryxComponentProps>> = {
   MetricsCard: AstryxMetricsCard,
   DataTable: AstryxDataTable,
   Image: AstryxImage,
+  Chart: AstryxChart,
+  Progress: AstryxProgress,
+  Avatar: AstryxAvatar,
 };

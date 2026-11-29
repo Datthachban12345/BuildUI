@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from typing import AsyncGenerator, Any, Dict, Optional
 
 from ..planners.ui_planner import UIPlanner
@@ -33,6 +34,8 @@ class AgentOrchestrator:
             current_surface_id: Optional[str] = None,
             current_surface_summary: Optional[Dict[str, Any]] = None,
     ) -> AsyncGenerator[str, None]:
+            started_at = time.perf_counter()
+            first_a2ui_ms: Optional[float] = None
             adapter = get_adapter()
             intent = UIPlanner.classify_intent(prompt, bool(current_surface_id))
             needs_surface = intent in ("edit_section", "change_theme") and not current_surface_id
@@ -94,15 +97,19 @@ class AgentOrchestrator:
                             event = await asyncio.wait_for(progress_queue.get(), timeout=0.05)
                         except asyncio.TimeoutError:
                             continue
-                        if event["type"] == "a2ui" and "createSurface" in event.get("payload", {}):
-                            streamed_surface = True
+                        if event["type"] == "a2ui" and first_a2ui_ms is None:
+                            first_a2ui_ms = (time.perf_counter() - started_at) * 1000
+                            streamed_surface = "createSurface" in event.get("payload", {})
+                            yield _sse_event("metrics", {"first_a2ui_ms": round(first_a2ui_ms, 1), "provider": adapter.name})
                         yield _sse_event(event["type"], event["payload"])
 
                     result = await task
                     while not progress_queue.empty():
                         event = progress_queue.get_nowait()
-                        if event["type"] == "a2ui" and "createSurface" in event.get("payload", {}):
-                            streamed_surface = True
+                        if event["type"] == "a2ui" and first_a2ui_ms is None:
+                            first_a2ui_ms = (time.perf_counter() - started_at) * 1000
+                            streamed_surface = "createSurface" in event.get("payload", {})
+                            yield _sse_event("metrics", {"first_a2ui_ms": round(first_a2ui_ms, 1), "provider": adapter.name})
                         yield _sse_event(event["type"], event["payload"])
             except Exception as exc:
                 logger.exception("Agent stream failed while handling intent=%s", intent)
@@ -131,6 +138,17 @@ class AgentOrchestrator:
                     "message": "Model vẫn còn thiếu một số tiêu chí bố cục sau các lần tự sửa.",
                     "data": result.quality_warnings,
                 })
+            if result.usage:
+                yield _sse_event("metrics", {
+                    "provider": result.provider,
+                    "usage": result.usage,
+                })
+            elif result.a2ui is not None or result.text:
+                estimate = len(json.dumps(result.a2ui or result.text, ensure_ascii=False)) // 4
+                yield _sse_event("metrics", {
+                    "provider": result.provider,
+                    "estimated_tokens": estimate,
+                })
 
             response_data = result.text if result.text is not None else result.a2ui
             if response_data is not None:
@@ -146,6 +164,9 @@ class AgentOrchestrator:
             if result.a2ui is not None:
                 valid, error = A2UIValidator.validate_message(result.a2ui)
                 if valid:
+                    if first_a2ui_ms is None:
+                        first_a2ui_ms = (time.perf_counter() - started_at) * 1000
+                        yield _sse_event("metrics", {"first_a2ui_ms": round(first_a2ui_ms, 1), "provider": result.provider})
                     blocks = chunk_create_surface(result.a2ui)
                     if streamed_surface:
                         yield _sse_event("a2ui", result.a2ui)
