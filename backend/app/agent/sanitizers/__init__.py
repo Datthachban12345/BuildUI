@@ -24,6 +24,7 @@ Handled mistakes
 from __future__ import annotations
 
 import re
+import unicodedata
 import uuid
 from typing import Any, Dict, List, Optional, Set
 
@@ -53,7 +54,7 @@ _COMPONENT_KEY_ALIASES = ("type", "name", "componentType", "component_type")
 _PROP_TO_COMPONENT: List[tuple] = [
     ({"level", "text"},        "Heading"),
     ({"label", "variant"},     "Button"),    # also Badge — resolved by size
-    ({"dataPath", "columns"},  "DataTable"),
+    ({"dataPath", "data", "columns"},  "DataTable"),
     ({"label", "value"},       "MetricsCard"),
     ({"title", "description"}, "Card"),
     ({"placeholder"},          "Input"),
@@ -270,8 +271,81 @@ def _sanitize_component_list(
         # 4g. Strip null values from props
         props = node.get("props")
         if isinstance(props, dict):
-            node["props"] = {k: v for k, v in props.items() if v is not None}
+            cleaned_props = {k: v for k, v in props.items() if v is not None}
+            if node.get("component") == "DataTable":
+                _normalize_datatable_props(cleaned_props)
+            node["props"] = cleaned_props
 
         sanitized.append(node)
 
     return sanitized, seen_ids
+
+
+def _slugify_column_key(title: str, index: int) -> str:
+    ascii_text = unicodedata.normalize("NFKD", title.replace("đ", "d").replace("Đ", "D"))
+    ascii_text = "".join(ch for ch in ascii_text if not unicodedata.combining(ch))
+    slug = re.sub(r"[^a-zA-Z0-9]+", "_", ascii_text.strip().lower()).strip("_")
+    return slug or f"col_{index + 1}"
+
+
+def _first_str(mapping: Dict[str, Any], keys: tuple) -> Optional[str]:
+    for key in keys:
+        value = mapping.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _normalize_datatable_props(props: Dict[str, Any]) -> None:
+    """Normalize common LLM shorthands for DataTable columns and inline rows."""
+    if "data" not in props and isinstance(props.get("rows"), list):
+        props["data"] = props.pop("rows")
+
+    data_keys: List[str] = []
+    data = props.get("data")
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        data_keys = [k for k in data[0].keys() if isinstance(k, str) and k]
+
+    columns = props.get("columns")
+    if not isinstance(columns, list):
+        return
+
+    normalized_columns: List[Any] = []
+    for idx, col in enumerate(columns):
+        if isinstance(col, str):
+            title = col.strip()
+            if not title:
+                normalized_columns.append(col)
+                continue
+            key = data_keys[idx] if idx < len(data_keys) else _slugify_column_key(title, idx)
+            normalized_columns.append({"key": key, "title": title})
+            continue
+
+        if isinstance(col, dict):
+            key = _first_str(col, ("key", "field", "dataIndex", "accessor", "accessorKey", "id"))
+            title = _first_str(col, ("title", "label", "header", "headerName", "display", "text"))
+            name_val = _first_str(col, ("name",))
+            if name_val:
+                if key is None and title is not None:
+                    key = name_val
+                elif title is None:
+                    title = name_val
+            if key is None and title is not None:
+                key = data_keys[idx] if idx < len(data_keys) else _slugify_column_key(title, idx)
+            if title is None and key is not None:
+                title = key
+
+            if isinstance(key, str) and isinstance(title, str):
+                item: Dict[str, Any] = {"key": key, "title": title}
+                if isinstance(col.get("sortable"), bool):
+                    item["sortable"] = col["sortable"]
+                if isinstance(col.get("type"), str):
+                    item["type"] = col["type"]
+                normalized_columns.append(item)
+            else:
+                normalized_columns.append(col)
+            continue
+
+        normalized_columns.append(col)
+
+    props["columns"] = normalized_columns

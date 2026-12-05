@@ -13,7 +13,7 @@
     "Badge": "label, variant: default|neutral|success|warning|danger, className",
     "Input": "placeholder, type, dataPath, className",
     "MetricsCard": "label, value, change, trend: up|down, className",
-    "DataTable": "dataPath, searchable, pageSize, columns, className",
+    "DataTable": "dataPath, data: object[] (inline records), searchable: boolean, pageSize: number, columns: array of {key: string, title: string, sortable?: boolean, type?: 'badge'}, className",
     "Chart": "chartType: bar|donut, title, dataPath, labelKey, valueKey, className",
     "Progress": "value: 0..100, label, tone: default|accent|success, className",
     "Avatar": "name, initials, className"

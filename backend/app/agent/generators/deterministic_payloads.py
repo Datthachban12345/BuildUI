@@ -91,115 +91,72 @@ def _message(title: str, components: List[Dict[str, Any]], data_model: Dict[str,
 def _generate_storefront(prompt: str) -> Dict[str, Any]:
     brand = _brand_from_prompt(prompt) or "TechNova"
     names = _product_names_from_prompt(prompt)
+    categories = ["Laptop", "Điện thoại", "Tai nghe", "Phụ kiện"]
     components: List[Dict[str, Any]] = [
-        {
-            "id": "root",
-            "component": "Container",
-            "props": {"maxWidth": "xl", "className": "technova-store-root"},
-            "children": ["navbar", "hero", "main-content", "footer"],
-        },
-        {
-            "id": "navbar",
-            "component": "Row",
-            "props": {"justify": "between", "align": "center", "gap": "md", "className": "technova-store-header"},
-            "children": ["navbar-brand", "navbar-tagline"],
-        },
-        {
-            "id": "navbar-brand",
-            "component": "Heading",
-            "props": {"level": 3, "text": brand, "className": "technova-brand"},
-        },
-        {
-            "id": "navbar-tagline",
-            "component": "Text",
-            "props": {"text": "Công nghệ chính hãng · Tuyển chọn cho bạn", "className": "technova-section-intro"},
-        },
-        {
-            "id": "hero",
-            "component": "Container",
-            "props": {"maxWidth": "full", "className": "technova-store-hero"},
-            "children": ["hero-kicker", "hero-title", "hero-description"],
-        },
-        {
-            "id": "hero-kicker",
-            "component": "Badge",
-            "props": {"label": "TECHNOLOGY · LIFESTYLE", "className": "technova-hero-kicker"},
-        },
-        {
-            "id": "hero-title",
-            "component": "Heading",
-            "props": {"level": 1, "text": "Nâng tầm trải nghiệm công nghệ", "className": "technova-hero-title"},
-        },
-        {
-            "id": "hero-description",
-            "component": "Text",
-            "props": {"text": f"Khám phá thiết bị được tuyển chọn từ {brand}.", "className": "technova-hero-description"},
-        },
-        {
-            "id": "main-content",
-            "component": "Container",
-            "props": {"maxWidth": "full", "className": "technova-catalog"},
-            "children": ["catalog-title", "catalog-description", "product-grid"],
-        },
-        {
-            "id": "catalog-title",
-            "component": "Heading",
-            "props": {"level": 2, "text": "Thiết bị nổi bật", "className": "technova-section-title"},
-        },
-        {
-            "id": "catalog-description",
-            "component": "Text",
-            "props": {"text": f"{len(names)} sản phẩm công nghệ dành cho bạn.", "className": "technova-section-intro"},
-        },
-        {
-            "id": "product-grid",
-            "component": "Grid",
-            "props": {"cols": 3, "gap": "lg", "className": "technova-product-grid"},
-            "children": [f"product-{index + 1}" for index in range(len(names))],
-        },
+        {"id": "root", "component": "Container", "props": {"maxWidth": "xl", "className": "bg-white"},
+         "children": ["navbar", "hero", "categories", "main-content", "promotion", "reviews", "footer"]},
+        {"id": "navbar", "component": "Container", "props": {"maxWidth": "full", "paddingX": "lg", "className": "border-b border-zinc-200 py-4"}, "children": ["navbar-row"]},
+        {"id": "navbar-row", "component": "Row", "props": {"justify": "between", "align": "center", "gap": "md"}, "children": ["navbar-brand", "navbar-links", "search-input", "cart-button"]},
+        {"id": "navbar-brand", "component": "Heading", "props": {"level": 3, "text": brand, "tone": "accent"}},
+        {"id": "navbar-links", "component": "Row", "props": {"gap": "sm"}, "children": ["nav-products", "nav-promotion", "nav-reviews"]},
+        {"id": "nav-products", "component": "Button", "props": {"label": "Sản phẩm", "variant": "ghost", "size": "sm", "action": "scroll_to", "actionPayload": {"targetId": "main-content"}}},
+        {"id": "nav-promotion", "component": "Button", "props": {"label": "Ưu đãi", "variant": "ghost", "size": "sm", "action": "scroll_to", "actionPayload": {"targetId": "promotion"}}},
+        {"id": "nav-reviews", "component": "Button", "props": {"label": "Đánh giá", "variant": "ghost", "size": "sm", "action": "scroll_to", "actionPayload": {"targetId": "reviews"}}},
+        {"id": "search-input", "component": "Input", "props": {"placeholder": "Tìm laptop, điện thoại...", "dataPath": "searchQuery"}},
+        {"id": "cart-button", "component": "Button", "props": {"label": "Giỏ hàng", "dataPath": "cartCount", "showValue": True, "variant": "primary", "size": "sm", "action": "submit_form", "actionPayload": {"formId": "cart"}}},
+        {"id": "hero", "component": "Container", "props": {"maxWidth": "full", "paddingX": "lg", "className": "bg-zinc-950 py-20"}, "children": ["hero-kicker", "hero-title", "hero-description", "hero-cta"]},
+        {"id": "hero-kicker", "component": "Badge", "props": {"label": "CÔNG NGHỆ TUYỂN CHỌN", "variant": "success"}},
+        {"id": "hero-title", "component": "Heading", "props": {"level": 1, "text": "Thiết bị tốt hơn cho nhịp sống hiện đại", "tone": "inverse"}},
+        {"id": "hero-description", "component": "Text", "props": {"text": f"Khám phá laptop, điện thoại, tai nghe và phụ kiện chính hãng từ {brand}.", "tone": "inverse", "size": "lg"}},
+        {"id": "hero-cta", "component": "Button", "props": {"label": "Khám phá sản phẩm", "variant": "primary", "size": "lg", "action": "scroll_to", "actionPayload": {"targetId": "main-content"}}},
+        {"id": "categories", "component": "Container", "props": {"maxWidth": "xl", "paddingX": "lg", "className": "bg-zinc-50 py-16"}, "children": ["categories-title", "categories-grid"]},
+        {"id": "categories-title", "component": "Heading", "props": {"level": 2, "text": "Mua sắm theo danh mục"}},
+        {"id": "categories-grid", "component": "Grid", "props": {"cols": {"base": 1, "sm": 2, "lg": 4}, "gap": "md"}, "children": [f"category-{i + 1}" for i in range(4)]},
+        {"id": "main-content", "component": "Container", "props": {"maxWidth": "xl", "paddingX": "lg", "className": "py-20"}, "children": ["catalog-title", "catalog-description", "product-grid"]},
+        {"id": "catalog-title", "component": "Heading", "props": {"level": 2, "text": "Sản phẩm bán chạy"}},
+        {"id": "catalog-description", "component": "Text", "props": {"text": "Thiết bị được chọn kỹ, giao nhanh và hỗ trợ tận tâm."}},
+        {"id": "product-grid", "component": "Grid", "props": {"cols": {"base": 1, "sm": 2, "lg": 4}, "gap": "lg"}, "children": [f"product-{i + 1}" for i in range(len(names))]},
+        {"id": "promotion", "component": "Container", "props": {"maxWidth": "xl", "paddingX": "lg", "className": "bg-blue-50 py-16"}, "children": ["promotion-card"]},
+        {"id": "promotion-card", "component": "Card", "props": {"title": "Ưu đãi công nghệ trong tuần", "description": "Giảm đến 20% cho sản phẩm chọn lọc và miễn phí giao hàng toàn quốc.", "variant": "soft"}, "children": ["promotion-cta"]},
+        {"id": "promotion-cta", "component": "Button", "props": {"label": "Xem ưu đãi", "variant": "primary", "action": "scroll_to", "actionPayload": {"targetId": "main-content"}}},
+        {"id": "reviews", "component": "Container", "props": {"maxWidth": "xl", "paddingX": "lg", "className": "py-20"}, "children": ["reviews-title", "reviews-grid"]},
+        {"id": "reviews-title", "component": "Heading", "props": {"level": 2, "text": "Khách hàng nói gì"}},
+        {"id": "reviews-grid", "component": "Grid", "props": {"cols": {"base": 1, "md": 3}, "gap": "md"}, "children": ["review-1", "review-2", "review-3"]},
+        {"id": "review-1", "component": "Card", "props": {"title": "Minh Anh · 5/5", "description": "Tư vấn nhanh, máy đúng mô tả và đóng gói rất kỹ.", "variant": "outline"}},
+        {"id": "review-2", "component": "Card", "props": {"title": "Hoàng Nam · 5/5", "description": "Tìm được laptop phù hợp, giao hàng đúng hẹn.", "variant": "outline"}},
+        {"id": "review-3", "component": "Card", "props": {"title": "Thảo Vy · 5/5", "description": "Tai nghe chính hãng, trải nghiệm mua sắm rõ ràng.", "variant": "outline"}},
+        {"id": "footer", "component": "Container", "props": {"maxWidth": "xl", "paddingX": "lg", "className": "bg-zinc-950 py-12"}, "children": ["footer-brand", "footer-contact"]},
+        {"id": "footer-brand", "component": "Heading", "props": {"level": 3, "text": brand, "tone": "inverse"}},
+        {"id": "footer-contact", "component": "Text", "props": {"text": "Hỗ trợ: 1900 6868 · hello@technova.vn · Hà Nội và TP. Hồ Chí Minh", "tone": "inverse"}},
     ]
 
-    products = []
-    for index, name in enumerate(names):
-        category = _category_for_product(name)
+    for index, category in enumerate(categories, start=1):
         components.extend([
-            {
-                "id": f"product-{index + 1}",
-                "component": "Card",
-                "props": {
-                    "title": name,
-                    "description": f"{category} · Được tuyển chọn bởi {brand}.",
-                    "className": "technova-product-card",
-                },
-                "children": [f"product-image-{index + 1}", f"product-category-{index + 1}"],
-            },
-            {
-                "id": f"product-image-{index + 1}",
-                "component": "Image",
-                "props": {"alt": name, "ratio": "wide", "className": "technova-product-image"},
-            },
-            {
-                "id": f"product-category-{index + 1}",
-                "component": "Badge",
-                "props": {"label": category, "className": "technova-category-badge"},
-            },
+            {"id": f"category-{index}", "component": "Card", "props": {"title": category, "description": "Khám phá lựa chọn phù hợp", "variant": "default"}, "children": [f"category-{index}-action"]},
+            {"id": f"category-{index}-action", "component": "Button", "props": {"label": "Xem danh mục", "variant": "ghost", "size": "sm", "action": "scroll_to", "actionPayload": {"targetId": "main-content"}}},
         ])
-        products.append({"id": index + 1, "name": name, "category": category})
 
-    components.extend([
-        {
-            "id": "footer",
-            "component": "Container",
-            "props": {"maxWidth": "full", "className": "technova-catalog"},
-            "children": ["footer-copy"],
-        },
-        {
-            "id": "footer-copy",
-            "component": "Text",
-            "props": {"text": f"© 2026 {brand} · Thiết bị công nghệ chính hãng."},
-        },
-    ])
-    return _message(f"{brand} - Thiết bị công nghệ", components, {"products": products})
+    products = []
+    for index, name in enumerate(names, start=1):
+        category = _category_for_product(name)
+        original = 12990000 + index * 1700000
+        sale = original - 1500000
+        components.extend([
+            {"id": f"product-{index}", "component": "Card", "props": {"title": name, "description": f"{category} · Chính hãng, bảo hành đầy đủ", "variant": "default"}, "children": [f"product-image-{index}", f"product-category-{index}", f"product-original-{index}", f"product-sale-{index}", f"product-buy-{index}"]},
+            {"id": f"product-image-{index}", "component": "Image", "props": {"alt": name, "ratio": "square", "fit": "contain"}},
+            {"id": f"product-category-{index}", "component": "Badge", "props": {"label": category, "variant": "default"}},
+            {"id": f"product-original-{index}", "component": "Text", "props": {"text": f"Giá niêm yết: {original:,}₫", "size": "sm", "tone": "muted"}},
+            {"id": f"product-sale-{index}", "component": "Text", "props": {"text": f"Giá ưu đãi: {sale:,}₫", "size": "lg", "weight": "semibold", "tone": "accent"}},
+            {"id": f"product-buy-{index}", "component": "Button", "props": {"label": "Thêm vào giỏ hàng", "variant": "primary", "size": "sm", "action": "submit_form", "actionPayload": {"formId": "cart", "productId": index, "productName": name, "price": sale}}},
+        ])
+        products.append({"id": index, "name": name, "category": category, "originalPrice": original, "salePrice": sale})
+
+    return _message(f"{brand} - Thiết bị công nghệ", components, {
+        "searchQuery": "", "cartCount": 0, "products": products,
+        "categories": categories, "promotion": {"discount": "20%"}, "reviews": [
+            {"name": "Minh Anh", "rating": 5}, {"name": "Hoàng Nam", "rating": 5}, {"name": "Thảo Vy", "rating": 5},
+        ],
+    })
 
 
 def _generate_dashboard() -> Dict[str, Any]:

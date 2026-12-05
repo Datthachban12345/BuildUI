@@ -45,22 +45,22 @@ class ModelAdapter(ABC):
     @abstractmethod
     async def handle(
         self,
-        intent: str,
         prompt: str,
         trimmed_context: Optional[Dict[str, Any]] = None,
         progress_callback: Optional[ProgressCallback] = None,
     ) -> LLMResult:
-        """Execute the task for the given intent. Must never raise - return ok=False instead."""
+        """Let the provider choose the response operation from the whole request."""
 
 
 def make_trimmed_context(
     surface_id: Optional[str],
     surface_summary: Optional[Dict[str, Any]],
 ) -> Optional[Dict[str, Any]]:
-    """Context Trimmer: build a minimal provider context from the surface summary.
+    """Context Trimmer: preserve ids, shallow props, and parent-child links.
 
     Only the ids and shallow props of the relevant nodes travel to the LLM -
-    never the full DOM/HTML tree.
+    never the full DOM/HTML tree. Child links let edits insert nodes without
+    rebuilding the existing surface.
     """
     if not surface_summary:
         return {

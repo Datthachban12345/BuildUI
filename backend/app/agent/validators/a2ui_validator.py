@@ -170,6 +170,24 @@ def _validate_component_props(component: Dict[str, Any]) -> Optional[str]:
     elif component_type == "Badge":
         if props.get("variant") is not None and props["variant"] not in {"default", "neutral", "success", "warning", "danger"}:
             return f"Component '{component_id}' variant is not supported"
+    elif component_type == "DataTable":
+        columns = props.get("columns")
+        if columns is not None and (
+            not isinstance(columns, list)
+            or any(
+                not isinstance(column, dict)
+                or not isinstance(column.get("key"), str)
+                or not isinstance(column.get("title"), str)
+                for column in columns
+            )
+        ):
+            return f"Component '{component_id}' columns must contain key/title objects"
+        data = props.get("data")
+        if data is not None and (
+            not isinstance(data, list)
+            or any(not isinstance(record, dict) for record in data)
+        ):
+            return f"Component '{component_id}' inline data must be a list of objects"
     elif component_type == "Chart":
         if props.get("chartType") not in {"bar", "donut"}:
             return f"Component '{component_id}' chartType must be 'bar' or 'donut'"

@@ -8,19 +8,9 @@ from typing import Any, Dict, List, Optional
 from .base import LLMResult, ModelAdapter, ProgressCallback
 from ..prompts.apple_designer import AppleDesignerPrompt
 from ..sanitizers import normalize_component_class_name, sanitize_message
-from ..validators.a2ui_validator import ASTRYX_ALLOWED_COMPONENTS
-from ..validators.design_validator import assess_design_quality, assess_required_feature_issues
-from ..design.layout_patterns import select_pattern
-from ..planners.layout_planner import requested_chart_count
-
-# UI-producing intents must return an A2UI envelope; the free model pool picks
-# an upstream model at random, so we retry with a corrective prompt when it
-# hallucinates a non-A2UI schema.
-_UI_INTENTS = {"generate_new", "edit_section", "change_theme"}
-# Default to one pass. Explicitly requested chart generation may use one
-# additional focused repair pass, never an open-ended retry loop.
-_MAX_ATTEMPTS = 1
-_MAX_SEMANTIC_REPAIR_ATTEMPTS = 2
+from ..validators.a2ui_validator import ASTRYX_ALLOWED_COMPONENTS, A2UIValidator
+# Happy path executes once; on validation/parse error, run bounded self-repair retries.
+_MAX_ATTEMPTS = 3
 _ACTION_KEYS = ("createSurface", "updateComponents", "updateDataModel")
 
 _COMPONENT_ALIASES = {
@@ -673,7 +663,6 @@ class OpenRouterAdapter(ModelAdapter):
 
     async def handle(
         self,
-        intent: str,
         prompt: str,
         trimmed_context: Optional[Dict[str, Any]] = None,
         progress_callback: Optional[ProgressCallback] = None,
@@ -681,13 +670,10 @@ class OpenRouterAdapter(ModelAdapter):
         if not await self.available():
             return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error="OPENROUTER_API_KEY missing")
 
-        user_payload = self._build_user_prompt(intent, prompt, trimmed_context)
-        system_prompt = (
-            "You are a helpful conversational assistant. Reply in the user's language. "
-            'Return only a JSON object with one string field named "answer". '
-            "Never return A2UI, createSurface, updateComponents, or website layouts."
-            if intent == "chat_inquiry"
-            else A2UI_SYSTEM_PROMPT
+        system_prompt = AppleDesignerPrompt.one_turn_system()
+        user_payload = AppleDesignerPrompt.one_turn_user_prompt(
+            prompt,
+            json.dumps(trimmed_context or {}, ensure_ascii=False),
         )
         history: List[Dict[str, str]] = [
             {"role": "system", "content": system_prompt},
@@ -701,17 +687,12 @@ class OpenRouterAdapter(ModelAdapter):
         }
         last_error = "unknown"
         total_usage: Dict[str, int] = {}
-        attempt_limit = (
-            _MAX_SEMANTIC_REPAIR_ATTEMPTS
-            if intent == "generate_new"
-            and (requested_chart_count(prompt) > 0 or select_pattern(prompt)[0].name == "dashboard")
-            else _MAX_ATTEMPTS
-        )
+        attempt_limit = _MAX_ATTEMPTS
 
         for attempt in range(1, attempt_limit + 1):
             body: Dict[str, Any] = {
                 "model": self.model,
-                "messages": history,
+                "messages": list(history),
                 "temperature": 0.4,
                 "response_format": {"type": "json_object"},
                 "stream": True,
@@ -776,7 +757,7 @@ class OpenRouterAdapter(ModelAdapter):
                                 content = delta.get("content")
                                 if isinstance(content, str) and content:
                                     streamed_raw += content
-                                    if intent == "generate_new" and progress_callback:
+                                    if progress_callback and attempt == 1:
                                         completed = _extract_complete_component_objects(streamed_raw)
                                         if len(completed) > len(parsed_components):
                                             parsed_components = completed
@@ -829,94 +810,64 @@ class OpenRouterAdapter(ModelAdapter):
             raw = streamed_raw or streamed_reasoning or None
             if raw is None:
                 last_error = "OpenRouter returned an empty completion (likely token cap)"
-                return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error)
+                return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error, usage=total_usage or None)
 
+            repair_error: Optional[str] = None
             try:
                 parsed = json.loads(_strip_code_fences(raw))
             except json.JSONDecodeError as exc:
-                last_error = f"Invalid JSON from model: {exc}"
-                return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error)
+                repair_error = f"Invalid JSON from model: {exc}"
+            else:
+                if isinstance(parsed, dict) and isinstance(parsed.get("answer"), str):
+                    return LLMResult(text=parsed["answer"].strip(), a2ui=None, provider=self.name, usage=total_usage or None)
 
-            if intent == "chat_inquiry":
-                return LLMResult(text=str(parsed.get("answer") or parsed.get("text") or raw).strip(), a2ui=None, provider=self.name, usage=total_usage or None)
+                if _is_a2ui_envelope(parsed):
+                    if "createSurface" in parsed:
+                        parsed = _normalize_create_surface(parsed)
+                        if not _has_visible_content(parsed):
+                            repair_error = "createSurface has no visible content"
+                    if repair_error is None:
+                        candidate = sanitize_message(parsed)
+                        valid, validation_error = A2UIValidator.validate_message(candidate)
+                        if valid:
+                            return LLMResult(text=None, a2ui=candidate, provider=self.name, usage=total_usage or None)
+                        repair_error = f"A2UI validation failed: {validation_error}"
+                else:
+                    repair_error = "Model output is not a valid A2UI v1.0 envelope"
 
-            if _is_a2ui_envelope(parsed):
-                if "createSurface" in parsed:
-                    parsed = _normalize_create_surface(parsed)
-                    if not _has_visible_content(parsed):
-                        # The model returned structure but no visible content.
-                        # Ask it to render the actual sections instead of
-                        # hard-coding a template over its work.
-                        last_error = "createSurface has no visible content"
-                        return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error)
-                    if intent == "generate_new":
-                        quality_warnings = assess_design_quality(parsed, prompt)
-                        if quality_warnings:
-                            required_feature_issues = assess_required_feature_issues(parsed, prompt)
-                            if required_feature_issues and attempt < attempt_limit:
-                                last_error = "Required UI features missing: " + "; ".join(required_feature_issues)
-                                history.append(
-                                    self._corrective_turn(last_error, raw, intent=intent)
-                                )
-                                continue
-                            last_error = "Design quality review: " + "; ".join(quality_warnings)
-                            return LLMResult(
-                                text=None,
-                                a2ui=parsed,
-                                provider=self.name,
-                                quality_warnings=quality_warnings,
-                                usage=total_usage or None,
-                            )
-                return LLMResult(text=None, a2ui=parsed, provider=self.name, usage=total_usage or None)
+            last_error = repair_error or "Unknown model output error"
+            if attempt < attempt_limit:
+                if progress_callback:
+                    await progress_callback({
+                        "type": "console",
+                        "payload": {
+                            "level": "warning",
+                            "message": f"Phát hiện lỗi phản hồi ({last_error}); đang yêu cầu model tự sửa (lần {attempt}/{attempt_limit - 1})...",
+                        },
+                    })
+                history.extend(_build_repair_messages(last_error, raw))
+                continue
+            return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error, usage=total_usage or None)
 
-            last_error = "Model output is not a valid A2UI v1.0 envelope"
-            return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error)
+        return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error, usage=total_usage or None)
 
-        return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error)
 
-    def _corrective_turn(
-        self,
-        reason: str,
-        offending: Optional[str] = None,
-        intent: Optional[str] = None,
-    ) -> Dict[str, str]:
-        if intent == "chat_inquiry":
-            message = (
-                f"Your previous conversational response needs correction ({reason}). "
-                'Return only a JSON object with one string field named "answer". '
-                "Do not include A2UI or a website layout."
-            )
-        else:
-            message = (
-                "Your previous output needs correction "
-                f"({reason}). Re-output ONLY a single JSON object with \"version\":\"1.0\" and exactly "
-                "one of the keys createSurface, updateComponents, or updateDataModel. No prose, no markdown."
-            )
-            message += (
-                "\nRepair only the listed issues while preserving all valid ids, requested content, "
-                "and unaffected sections. Follow the A2UI contract exactly: each component's "
-                "className belongs only in props.className; never emit a second top-level className. "
-                "When a component prop such as Container.maxWidth or Container.paddingX controls "
-                "the same style, remove the conflicting utility from props.className."
-            )
-            if intent == "generate_new":
-                message += (
-                    "\nUse the section ids and current properties from the JSON below as context. "
-                    "Make spacing role-specific (compact navbar/footer, more generous hero, "
-                    "moderate content sections); do not copy one spacing/max-width signature "
-                    "to every section. Do not claim or add unrelated sections."
-                )
-        if offending:
-            message += f"\n\nCurrent A2UI output to repair:\n{_strip_code_fences(offending)[:6000]}"
-        return {"role": "user", "content": message}
+def _build_repair_messages(error: str, raw: str) -> List[Dict[str, str]]:
+    """Build targeted feedback messages so the model repairs only on error."""
+    snippet = _strip_code_fences(raw)[:6000]
+    instruction = (
+        f"Your previous response failed host validation with this exact error:\n"
+        f"{error}\n\n"
+        "Repair the JSON to fix ONLY this error while preserving all valid ids, existing "
+        "components, and requested user content. Follow the Astryx A2UI v1.0 contract strictly "
+        "(e.g., version='1.0', exactly one of createSurface/updateComponents/updateDataModel "
+        "or {\"answer\":\"...\"}, DataTable.props.columns must contain {\"key\": str, \"title\": str} "
+        "objects, createSurface must contain visible leaf components). "
+        "Return ONLY the corrected JSON object with no prose or markdown fences."
+    )
+    return [
+        {"role": "assistant", "content": snippet},
+        {"role": "user", "content": instruction},
+    ]
 
-    def _build_user_prompt(self, intent: str, prompt: str, trimmed_context: Optional[Dict[str, Any]]) -> str:
-        if intent == "chat_inquiry":
-            return AppleDesignerPrompt.inquiry_user_prompt(prompt)
-        if intent == "generate_new":
-            return AppleDesignerPrompt.generation_user_prompt(prompt)
-        if intent == "change_theme":
-            return AppleDesignerPrompt.theme_user_prompt(prompt)
-        # edit_section
-        context_json = json.dumps(trimmed_context or {}, ensure_ascii=False)
-        return AppleDesignerPrompt.edit_user_prompt(prompt, context_json)
+

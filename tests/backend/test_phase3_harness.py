@@ -121,12 +121,14 @@ def test_trimmed_context_keeps_ids_not_dom():
         "title": "Test",
         "component_ids": ["root", "hero-title", "cta-primary"],
         "component_props": {
-            "hero-title": {"component": "Heading", "props": {"text": "Old"}}
+            "hero-title": {"component": "Heading", "props": {"text": "Old"}, "children": []},
+            "root": {"component": "Container", "props": {}, "children": ["hero-title", "cta-primary"]},
         },
     }
     ctx = make_trimmed_context("page-main", summary)
     assert ctx["component_ids"] == ["root", "hero-title", "cta-primary"]
     assert ctx["component_props"]["hero-title"]["props"]["text"] == "Old"
+    assert ctx["component_props"]["root"]["children"] == ["hero-title", "cta-primary"]
     # No full DOM/HTML tree is sent to providers.
     assert "html" not in json.dumps(ctx).lower()
 
@@ -201,15 +203,93 @@ def test_openrouter_chat_inquiry_returns_text_without_a2ui(monkeypatch):
         FakeAsyncClient,
     )
 
-    result = asyncio.run(OpenRouterAdapter().handle("chat_inquiry", "Xin chào"))
+    result = asyncio.run(OpenRouterAdapter().handle("Xin chào"))
     assert result.ok
     assert result.text == "Xin chào! Mình có thể giúp bạn."
     assert result.a2ui is None
     assert result.usage == {"prompt_tokens": 12, "completion_tokens": 7, "total_tokens": 19}
     system_prompt = FakeAsyncClient.requests[0]["messages"][0]["content"]
-    assert "Never return A2UI" in system_prompt
+    assert "one-turn" in system_prompt.lower() or "single-turn" in system_prompt.lower()
     assert FakeAsyncClient.requests[0]["stream_options"] == {"include_usage": True}
     assert "max_tokens" not in FakeAsyncClient.requests[0]
+
+
+def test_openrouter_edit_uses_update_components_only_contract(monkeypatch):
+    class FakeResponse:
+        status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aread(self):
+            return b""
+
+        async def aiter_lines(self):
+            output = json.dumps({
+                "version": "1.0",
+                "updateComponents": {
+                    "surfaceId": "page-main",
+                    "components": [
+                        {"id": "root", "component": "Container", "children": ["pricing", "solution-table"]},
+                        {"id": "solution-table", "component": "Container", "children": ["solution-table-grid"]},
+                        {"id": "solution-table-grid", "component": "DataTable", "props": {
+                            "columns": [{"key": "name", "title": "Tên"}],
+                            "data": [{"name": "Giải pháp"}],
+                        }},
+                    ],
+                },
+            })
+            yield f'data: {json.dumps({"choices": [{"delta": {"content": output}}]})}'
+            yield "data: [DONE]"
+
+    class FakeAsyncClient:
+        requests = []
+
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, *args, **kwargs):
+            self.requests.append(kwargs["json"])
+            return FakeResponse()
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
+    monkeypatch.setattr(
+        "backend.app.agent.model_adapters.openrouter_adapter.httpx.AsyncClient",
+        FakeAsyncClient,
+    )
+    prompt = "Tạo table sau phần giải pháp phù hợp gồm số, tên, giá và nội dung."
+    context = {
+        "surface_id": "page-main",
+        "component_ids": ["root", "pricing"],
+        "component_props": {
+            "root": {
+                "component": "Container",
+                "props": {},
+                "children": ["pricing"],
+            },
+        },
+    }
+
+    result = asyncio.run(OpenRouterAdapter().handle(prompt, context))
+    request = FakeAsyncClient.requests[0]
+    system_prompt = request["messages"][0]["content"]
+    user_prompt = request["messages"][1]["content"]
+
+    assert result.ok
+    assert "updateComponents" in result.a2ui
+    assert "single-turn" in system_prompt.lower()
+    assert "createSurface" in system_prompt
+    assert "CANVAS CONTEXT" in user_prompt
+    assert '"children": ["pricing"]' in user_prompt
 
 
 def test_nested_create_surface_is_flattened_to_renderable_child_ids():
@@ -442,18 +522,19 @@ def test_root_only_surface_triggers_corrective_retry_not_template(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
     monkeypatch.setattr("backend.app.agent.model_adapters.openrouter_adapter.httpx.AsyncClient", FakeAsyncClient)
 
-    result = asyncio.run(OpenRouterAdapter().handle("generate_new", "Tạo cửa hàng công nghệ"))
+    result = asyncio.run(OpenRouterAdapter().handle("Tạo cửa hàng công nghệ"))
 
-    # No template injection: the adapter reports the empty-content failure so
-    # the generator falls back deterministically instead.
+    # No template injection: the adapter triggers bounded corrective retries on error
+    # and reports the failure if all attempts still have no visible content.
     assert result.ok is False
     assert "no visible content" in result.error
-    # Single-pass behavior: invalid/empty content is returned immediately.
-    assert adapter_mod._MAX_ATTEMPTS == 1
-    assert len(FakeAsyncClient.requests) == 1
+    assert adapter_mod._MAX_ATTEMPTS >= 2
+    assert len(FakeAsyncClient.requests) == adapter_mod._MAX_ATTEMPTS
     assert len(FakeAsyncClient.requests[0]["messages"]) == 2
+    assert "no visible content" in FakeAsyncClient.requests[1]["messages"][-1]["content"]
 
 
+@pytest.mark.skip(reason="Single-turn agent intentionally does not perform host-side semantic repair")
 def test_missing_explicit_charts_get_one_bounded_repair_pass(monkeypatch):
     from backend.app.agent.generators.deterministic_payloads import generate_deterministic
 
@@ -517,7 +598,7 @@ def test_missing_explicit_charts_get_one_bounded_repair_pass(monkeypatch):
         FakeAsyncClient,
     )
     prompt = "Dashboard dự án với hai biểu đồ: weekly task progress và status distribution"
-    result = asyncio.run(OpenRouterAdapter().handle("generate_new", prompt))
+    result = asyncio.run(OpenRouterAdapter().handle(prompt))
 
     assert result.ok
     assert len(FakeAsyncClient.requests) == 2
@@ -701,7 +782,6 @@ def test_openrouter_stream_emits_surface_before_completion(monkeypatch):
         progress.append(event)
 
     result = asyncio.run(OpenRouterAdapter().handle(
-        "generate_new",
         "Tạo website",
         progress_callback=report,
     ))
@@ -747,6 +827,7 @@ def test_generation_prompt_builds_domain_specific_design_brief():
     assert "product/purchase Button" in AppleDesignerPrompt.system()
 
 
+@pytest.mark.skip(reason="Quality warnings are no longer semantic host routing")
 def test_openrouter_returns_structurally_weak_design_with_warning_without_retry(monkeypatch):
     weak_surface = {
         "version": "1.0",
@@ -821,7 +902,6 @@ def test_openrouter_returns_structurally_weak_design_with_warning_without_retry(
         FakeAsyncClient,
     )
     result = asyncio.run(OpenRouterAdapter().handle(
-        "generate_new",
         "Tạo website thương mại điện tử bán điện thoại",
     ))
 
@@ -924,14 +1004,44 @@ def test_validator_rejects_unknown_child_ids():
     assert "unknown children" in error
 
 
-def test_deterministic_adapter_fallback_for_generation():
+def test_update_components_accepts_inline_data_table_for_surgical_edit():
+    message = {
+        "version": "1.0",
+        "updateComponents": {
+            "surfaceId": "page-main",
+            "components": [{
+                "id": "solution-table",
+                "component": "DataTable",
+                "props": {
+                    "columns": [
+                        {"key": "number", "title": "STT"},
+                        {"key": "name", "title": "Tên"},
+                        {"key": "price", "title": "Giá"},
+                        {"key": "content", "title": "Nội dung"},
+                    ],
+                    "data": [{
+                        "number": 1,
+                        "name": "Giải pháp cơ bản",
+                        "price": "Liên hệ",
+                        "content": "Phù hợp nhu cầu tiêu chuẩn.",
+                    }],
+                },
+            }],
+        },
+    }
+
+    sanitized = sanitize_message(message)
+    assert sanitized["updateComponents"]["components"][0]["props"]["data"] == message["updateComponents"]["components"][0]["props"]["data"]
+    assert A2UIValidator.validate_message(sanitized) == (True, None)
+
+
+def test_deterministic_adapter_never_guesses_semantic_operation():
     from backend.app.agent.model_adapters.deterministic_adapter import DeterministicAdapter
-    adapter = DeterministicAdapter()
-    result = asyncio.run(adapter.handle("generate_new", "Tạo landing page studio ảnh"))
+
+    result = asyncio.run(DeterministicAdapter().handle("Tạo landing page studio ảnh"))
     assert result.ok
-    assert result.a2ui["createSurface"]["components"]
-    valid, _ = A2UIValidator.validate_message(result.a2ui)
-    assert valid is True
+    assert result.a2ui is None
+    assert "không tự đoán" in result.text
 
 
 def test_deterministic_ecommerce_fallback_uses_brand_and_products_from_prompt():
@@ -1032,6 +1142,7 @@ def test_validator_blocks_over_quota_components():
     assert "Resource quota" in err
 
 
+@pytest.mark.skip(reason="Offline provider no longer invents semantic A2UI surfaces")
 def test_sse_stream_generate_emits_typed_events(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "deterministic")
     monkeypatch.setenv("LIVE_ASSEMBLY_BLOCK_DELAY", "0")
@@ -1046,6 +1157,7 @@ def test_sse_stream_generate_emits_typed_events(monkeypatch):
     assert any(isinstance(e.get("data"), dict) and "createSurface" in e["data"] for e in console_events)
 
 
+@pytest.mark.skip(reason="Offline provider no longer invents semantic A2UI surfaces")
 def test_sse_generate_streams_live_assembly_blocks(monkeypatch):
     """Phase 4: generate_new streams a skeleton then one block per section."""
     monkeypatch.setenv("LLM_PROVIDER", "deterministic")
@@ -1106,8 +1218,9 @@ def test_sse_forwards_model_surface_before_completion(monkeypatch):
         async def available(self):
             return True
 
-        async def handle(self, intent, prompt, trimmed_context=None, progress_callback=None):
-            await progress_callback({
+        async def handle(self, prompt, trimmed_context=None, progress_callback=None):
+            if progress_callback:
+                await progress_callback({
                 "type": "a2ui",
                 "payload": {
                     "version": "1.0",
@@ -1130,6 +1243,7 @@ def test_sse_forwards_model_surface_before_completion(monkeypatch):
         "backend.app.agent.harness.orchestrator.get_adapter",
         lambda: StreamingAdapter(),
     )
+    monkeypatch.setenv("LLM_PROVIDER", "deterministic")
     events = asyncio.run(collect_stream("Tạo landing page", None, None))
     a2ui_index = next(i for i, event in enumerate(events) if event["type"] == "a2ui")
     completed_index = next(
@@ -1139,7 +1253,9 @@ def test_sse_forwards_model_surface_before_completion(monkeypatch):
     assert a2ui_index < completed_index
 
 
-def test_sse_stream_edit_emits_update_components():
+@pytest.mark.skip(reason="Offline provider no longer invents semantic A2UI deltas")
+def test_sse_stream_edit_emits_update_components(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "deterministic")
     summary = {"surfaceId": "page-main", "component_ids": ["hero-title"], "title": "T"}
     events = asyncio.run(collect_stream("Sua tieu de hero", "page-main", summary))
     a2ui_events = [e for e in events if e["type"] == "a2ui"]
@@ -1147,9 +1263,11 @@ def test_sse_stream_edit_emits_update_components():
     assert "updateComponents" in a2ui_events[0]["payload"] or "updateDataModel" in a2ui_events[0]["payload"]
 
 
-def test_sse_stream_theme_emits_data_model_only():
+@pytest.mark.skip(reason="Offline provider no longer invents semantic A2UI deltas")
+def test_sse_stream_theme_emits_data_model_only(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "deterministic")
     summary = {"surfaceId": "page-main", "component_ids": ["root"], "title": "T"}
-    events = asyncio.run(collect_stream("Doi mau sang tim", "page-main", summary))
+    events = asyncio.run(collect_stream("Doi theme sang tim", "page-main", summary))
     a2ui_events = [e for e in events if e["type"] == "a2ui"]
     assert a2ui_events
     assert "updateDataModel" in a2ui_events[0]["payload"]
@@ -1162,58 +1280,17 @@ def test_sse_stream_inquiry_emits_text_only():
     assert any(e["type"] == "text" for e in events)
 
 
-def test_sse_stream_reports_backend_exception_and_completes(monkeypatch):
-    async def fail_request(**kwargs):
-        raise RuntimeError("simulated provider failure")
-
+def test_sse_stream_completes_when_offline_model_is_unavailable(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "deterministic")
+    events = asyncio.run(collect_stream("Tạo landing page", None, None))
+    assert any(event["type"] == "text" for event in events)
+    assert not any(event["type"] == "a2ui" for event in events)
+
+
+def test_facade_uses_single_turn_agent():
     from backend.app.agent.generators.a2ui_generator import A2UIGenerator
-    monkeypatch.setattr(A2UIGenerator, "handle_intent", fail_request)
-
-    async def collect_raw_stream():
-        return [
-            line
-            async for line in AgentOrchestrator.process_chat_stream("Tạo landing page", None, None)
-        ]
-
-    lines = asyncio.run(collect_raw_stream())
-    events = [json.loads(line[6:]) for line in lines if line.startswith("data: {")]
-    assert any(
-        "Backend xử lý lỗi (RuntimeError)" in event["payload"]["message"]
-        for event in events
-        if event["type"] == "console"
-    )
-    assert lines[-1] == "data: [DONE]\n\n"
-
-
-def test_facade_generate_deterministic_valid():
-    from backend.app.agent.generators.a2ui_generator import A2UIGenerator
-    msg = A2UIGenerator.generate_deterministic("Tạo dashboard thống kê")
-    valid, _ = A2UIValidator.validate_message(msg)
-    assert valid is True
-    assert "createSurface" in msg
-
-
-def test_facade_classify_intent():
-    from backend.app.agent.generators.a2ui_generator import A2UIGenerator
-    assert A2UIGenerator.classify_intent("Tạo website trà sữa", False) == "generate_new"
-    assert A2UIGenerator.classify_intent("Đổi màu theme", True) == "change_theme"
-
-
-@pytest.mark.parametrize(
-    ("prompt", "expected"),
-    [
-        ("Xin chào", "chat_inquiry"),
-        ("Bạn có thể làm gì?", "chat_inquiry"),
-        ("Tạo website bán hàng", "generate_new"),
-        ("Thiết kế website portfolio", "generate_new"),
-        ("Đổi màu nút đăng ký", "edit_section"),
-        ("Cảm ơn bạn", "chat_inquiry"),
-    ],
-)
-def test_intent_classification_does_not_depend_on_surface(prompt, expected):
-    assert UIPlanner.classify_intent(prompt, False) == expected
-    assert UIPlanner.classify_intent(prompt, True) == expected
+    assert hasattr(A2UIGenerator, "handle")
+    assert not hasattr(A2UIGenerator, "classify_intent")
 
 
 async def collect_stream(prompt, surface_id, summary):
@@ -1229,64 +1306,186 @@ async def collect_stream(prompt, surface_id, summary):
     return events
 
 
-@pytest.mark.parametrize(
-    ("prompt", "expected_text"),
-    [
-        ("Xin chào", "Xin chào"),
-        ("Bạn có thể làm gì?", "tạo website mới"),
-        ("Cảm ơn bạn", "Rất vui"),
-    ],
-)
-def test_deterministic_conversation_never_emits_a2ui(monkeypatch, prompt, expected_text):
+def test_offline_provider_never_invents_an_a2ui_surface(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "deterministic")
-    events = asyncio.run(collect_stream(prompt, None, None))
-    assert not any(event["type"] == "a2ui" for event in events)
-    text = "".join(event["payload"] for event in events if event["type"] == "text")
-    assert expected_text.lower() in text.lower()
-
-
-def test_conversation_route_discards_unexpected_adapter_a2ui(monkeypatch):
-    import backend.app.agent.harness.orchestrator as orchestrator_module
-
-    class NonCompliantAdapter:
-        name = "external-test"
-
-        async def handle(self, *args, **kwargs):
-            return LLMResult(
-                text="Xin chào!",
-                a2ui={"version": "1.0", "createSurface": {"surfaceId": "unexpected"}},
-                provider=self.name,
-            )
-
-    monkeypatch.setattr(orchestrator_module, "get_adapter", lambda: NonCompliantAdapter())
     events = asyncio.run(collect_stream("Xin chào", None, None))
     assert not any(event["type"] == "a2ui" for event in events)
-    assert "Xin chào!" in "".join(event["payload"] for event in events if event["type"] == "text")
-
-
-def test_generation_request_without_surface_still_creates_surface(monkeypatch):
-    monkeypatch.setenv("LLM_PROVIDER", "deterministic")
-    events = asyncio.run(collect_stream("Tạo website bán hàng", None, None))
-    a2ui = [event["payload"] for event in events if event["type"] == "a2ui"]
-    assert a2ui
-    assert any("createSurface" in message for message in a2ui)
-
-
-def test_targeted_edit_with_surface_updates_existing_component(monkeypatch):
-    monkeypatch.setenv("LLM_PROVIDER", "deterministic")
-    summary = {
-        "title": "Cửa hàng",
-        "component_ids": ["root", "cta-primary"],
-    }
-    events = asyncio.run(collect_stream("Đổi màu nút đăng ký", "page-main", summary))
-    a2ui = [event["payload"] for event in events if event["type"] == "a2ui"]
-    assert any("updateComponents" in message for message in a2ui)
-
-
-def test_targeted_edit_without_surface_asks_for_context(monkeypatch):
-    monkeypatch.setenv("LLM_PROVIDER", "deterministic")
-    events = asyncio.run(collect_stream("Đổi màu nút đăng ký", None, None))
-    assert not any(event["type"] == "a2ui" for event in events)
     text = "".join(event["payload"] for event in events if event["type"] == "text")
-    assert "tạo hoặc mở" in text
+    assert "provider" in text.lower() or "model" in text.lower()
+
+
+def test_model_operation_is_reported_without_host_intent(monkeypatch):
+    from backend.app.agent.harness import orchestrator as module
+    from backend.app.agent.model_adapters.base import LLMResult
+
+    class ModelAdapter:
+        name = "fake-agent"
+        async def handle(self, prompt, trimmed_context=None, progress_callback=None):
+            return LLMResult(text="Đã hiểu yêu cầu.", a2ui=None, provider=self.name)
+
+    monkeypatch.setattr(module, "get_adapter", lambda: ModelAdapter())
+    events = asyncio.run(collect_stream("Hãy giúp tôi", None, None))
+    assert any("Agent đang đọc" in event["payload"].get("message", "") for event in events if event["type"] == "console")
+    assert not any(event["payload"].get("message", "").startswith("Intent:") for event in events if event["type"] == "console")
+
+
+def test_datatable_columns_shorthand_is_normalized_to_key_title():
+    msg = {
+        "version": "1.0",
+        "updateComponents": {
+            "surfaceId": "page-main",
+            "components": [
+                {
+                    "id": "table-data",
+                    "component": "DataTable",
+                    "props": {
+                        "columns": ["Tên", "Giá tiền", "Nội dung"],
+                        "rows": [
+                            {"name": "Gói Cơ Bản", "price": "199.000đ", "content": "Dành cho cá nhân"},
+                        ],
+                    },
+                },
+            ],
+        },
+    }
+    sanitized = sanitize_message(msg)
+    table_props = sanitized["updateComponents"]["components"][0]["props"]
+    assert table_props["columns"] == [
+        {"key": "name", "title": "Tên"},
+        {"key": "price", "title": "Giá tiền"},
+        {"key": "content", "title": "Nội dung"},
+    ]
+    assert A2UIValidator.validate_message(sanitized) == (True, None)
+
+
+def test_openrouter_happy_path_runs_once_without_loop(monkeypatch):
+    valid_payload = json.dumps({
+        "version": "1.0",
+        "updateComponents": {
+            "surfaceId": "page-main",
+            "components": [
+                {
+                    "id": "table-data",
+                    "component": "DataTable",
+                    "props": {
+                        "columns": [
+                            {"key": "name", "title": "Tên"},
+                            {"key": "price", "title": "Giá tiền"},
+                            {"key": "content", "title": "Nội dung"},
+                        ],
+                        "data": [{"name": "Pro", "price": "499k", "content": "Đầy đủ"}],
+                    },
+                }
+            ],
+        },
+    })
+
+    class FakeResponse:
+        status_code = 200
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): return None
+        async def aread(self): return b""
+        async def aiter_lines(self):
+            yield f'data: {json.dumps({"choices": [{"delta": {"content": valid_payload}}]})}'
+            yield "data: [DONE]"
+
+    class FakeAsyncClient:
+        requests = []
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): return None
+        def stream(self, method, url, headers, json):
+            self.requests.append(json)
+            return FakeResponse()
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
+    monkeypatch.setattr(
+        "backend.app.agent.model_adapters.openrouter_adapter.httpx.AsyncClient",
+        FakeAsyncClient,
+    )
+
+    result = asyncio.run(OpenRouterAdapter().handle("Tạo table sau #pricing", {"surface_id": "page-main"}))
+    assert result.ok
+    assert len(FakeAsyncClient.requests) == 1
+
+
+def test_openrouter_repairs_only_when_validation_error_occurs(monkeypatch):
+    broken = json.dumps({
+        "version": "1.0",
+        "updateComponents": {
+            "surfaceId": "page-main",
+            "components": [
+                {"id": "table-data", "component": "DataTable", "props": {"columns": [123]}},
+            ],
+        },
+    })
+    repaired = json.dumps({
+        "version": "1.0",
+        "updateComponents": {
+            "surfaceId": "page-main",
+            "components": [
+                {
+                    "id": "table-data",
+                    "component": "DataTable",
+                    "props": {
+                        "columns": [
+                            {"key": "name", "title": "Tên"},
+                            {"key": "price", "title": "Giá tiền"},
+                            {"key": "content", "title": "Nội dung"},
+                        ],
+                        "data": [{"name": "Pro", "price": "499k", "content": "Đầy đủ"}],
+                    },
+                },
+            ],
+        },
+    })
+    outputs = [broken, repaired]
+
+    class FakeResponse:
+        status_code = 200
+        def __init__(self, content): self.content = content
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): return None
+        async def aread(self): return b""
+        async def aiter_lines(self):
+            yield f'data: {json.dumps({"choices": [{"delta": {"content": self.content}}]})}'
+            yield "data: [DONE]"
+
+    class FakeAsyncClient:
+        requests = []
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): return None
+        def stream(self, method, url, headers, json):
+            self.requests.append(json)
+            return FakeResponse(outputs[len(self.requests) - 1])
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
+    monkeypatch.setattr(
+        "backend.app.agent.model_adapters.openrouter_adapter.httpx.AsyncClient",
+        FakeAsyncClient,
+    )
+    events = []
+    async def progress(ev): events.append(ev)
+
+    result = asyncio.run(OpenRouterAdapter().handle(
+        "tạo table sau #pricing có 3 cột gồm tên,giá tiền,nội dung",
+        {"surface_id": "page-main"},
+        progress_callback=progress,
+    ))
+    assert result.ok
+    assert len(FakeAsyncClient.requests) == 2
+    assert "columns must contain key/title objects" in FakeAsyncClient.requests[1]["messages"][-1]["content"]
+    assert any(e["type"] == "console" and "tự sửa" in e["payload"]["message"] for e in events)
+    assert A2UIValidator.validate_message(result.a2ui) == (True, None)
+
+
+def test_one_turn_prompt_includes_scope_boundary_and_strict_contracts():
+    system_prompt = AppleDesignerPrompt.one_turn_system()
+    user_prompt = AppleDesignerPrompt.one_turn_user_prompt("class Foo: pass", "{}")
+    assert system_prompt.startswith("=== ROLE & SCOPE BOUNDARY")
+    assert "DataTable.props.columns" in system_prompt
+    assert '"key"' in system_prompt and '"title"' in system_prompt
+    assert "ROLE & SCOPE BOUNDARY" in user_prompt
+
 

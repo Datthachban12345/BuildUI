@@ -21,9 +21,5 @@ def get_adapter() -> ModelAdapter:
     return deterministic
 
 
-def get_deterministic_adapter() -> DeterministicAdapter:
-    return DeterministicAdapter()
-
-
 def configured_provider() -> str:
     return get_adapter().name

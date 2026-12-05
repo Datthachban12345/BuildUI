@@ -50,7 +50,7 @@ export async function sendPromptToAgent(
             title: currentSurface.title,
             component_count: Object.keys(currentSurface.components).length,
             component_ids: Object.keys(currentSurface.components),
-            component_props: Object.fromEntries(Object.entries(currentSurface.components).map(([id, node]) => [id, { component: node.component, props: node.props || {} }])),
+            component_props: Object.fromEntries(Object.entries(currentSurface.components).map(([id, node]) => [id, { component: node.component, props: node.props || {}, children: node.children || [] }])),
           }
         : null,
     }),
