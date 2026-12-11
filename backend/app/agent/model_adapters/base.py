@@ -3,9 +3,8 @@ Model adapter boundary.
 
 A provider adapter turns a UI task (generate / edit / theme / inquiry)
 into either an A2UI v1.0 message (or plain text for inquiries). The
-orchestrator talks to this boundary only - adding a new native provider
-(OpenAI, Anthropic, Gemini...) later means adding one adapter file,
-never touching the orchestrator.
+orchestrator talks to this boundary only. Compatible providers reuse the
+shared chat-completions adapter; provider selection stays in the registry.
 """
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -31,6 +30,7 @@ class LLMResult:
     fallback_reason: Optional[str] = None
     quality_warnings: Optional[List[str]] = None
     usage: Optional[Dict[str, int]] = None
+    research: Optional[Dict[str, Any]] = None
 
 
 class ModelAdapter(ABC):

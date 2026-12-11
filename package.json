@@ -4,7 +4,8 @@
   "private": true,
   "description": "AI Website Generation Agent - Monorepo Root",
   "scripts": {
-    "dev": "concurrently -n \"API,WEB,BENCH\" -c \"blue.bold,green.bold,yellow.bold\" \"python -m uvicorn backend.app.main:app --reload --port 8000\" \"pnpm --prefix frontend dev\" \"pnpm run benchmark:agent\"",
+    "astryx": "node node_modules/@astryxdesign/cli/clients/cli/bin/astryx.mjs",
+    "dev": "concurrently -n \"API,WEB\" -c \"blue.bold,green.bold\" \"python -m uvicorn backend.app.main:app --reload --port 8000\" \"pnpm --prefix frontend dev\"",
     "dev:py": "python dev.py",
     "dev:backend": "python -m uvicorn backend.app.main:app --reload --port 8000",
     "dev:frontend": "pnpm --prefix frontend dev",
@@ -16,6 +17,7 @@
     "benchmark:agent": "python tests/benchmark_agent.py --wait-for-backend --runs 1"
   },
   "devDependencies": {
+    "@astryxdesign/cli": "0.7.20",
     "concurrently": "^9.2.5"
   }
 }

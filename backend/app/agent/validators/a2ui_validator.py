@@ -2,11 +2,27 @@ import re
 import math
 from typing import Dict, Any, List, Tuple, Optional
 
-from ..catalog import COMPONENTS
+from ..catalog import COMPONENTS, DESIGN_CONSTRAINTS, COMPONENT_CONSTRAINTS
 
 ASTRYX_ALLOWED_COMPONENTS = frozenset(COMPONENTS)
 
-MAX_COMPONENTS_PER_SURFACE = 200
+MAX_COMPONENTS_PER_SURFACE = int(DESIGN_CONSTRAINTS["quota"]["maxComponentsPerSurface"])
+_FORBIDDEN_PROPS = set(DESIGN_CONSTRAINTS["styling"]["forbiddenProps"])
+
+
+def _allowed(component_type: str, prop: str, fallback: set) -> set:
+    declared = (COMPONENT_CONSTRAINTS.get(component_type, {}).get("props", {}).get(prop))
+    return set(declared) if isinstance(declared, list) else fallback
+
+
+def _enum_error(component_id: str, component_type: str, prop: str, value: Any) -> str:
+    declared = COMPONENT_CONSTRAINTS.get(component_type, {}).get("props", {}).get(prop)
+    allowed = declared if isinstance(declared, list) else sorted(_allowed(component_type, prop, set()))
+    return (
+        f"Component '{component_id}' {component_type}.props.{prop}={value!r} is not supported; "
+        f"allowed values: {', '.join(str(item) for item in allowed)}"
+    )
+
 
 # A2UI Strict Security Guard: dangerous strings that must never reach the client.
 _DANGEROUS_PATTERNS = [
@@ -19,6 +35,39 @@ _DANGEROUS_PATTERNS = [
 
 # Action allowlist (Phase 7) - actions outside this set are rejected.
 ALLOWED_ACTIONS = {"navigate", "submit_form", "open_modal", "scroll_to"}
+
+
+class ValidationIssue(str):
+    """String-compatible validation error that also carries repair metadata.
+
+    The validator keeps returning plain strings so existing callers, logs, and
+    tests are unaffected, but repair code can now branch on structured fields
+    instead of guessing from the human-readable message.
+    """
+
+    def __new__(
+        cls,
+        message: str,
+        *,
+        code: str,
+        count: Optional[int] = None,
+        limit: Optional[int] = None,
+    ):
+        instance = super().__new__(cls, message)
+        instance.code = code
+        instance.count = count
+        instance.limit = limit
+        return instance
+
+
+def _quota_issue(count: int, limit: int) -> ValidationIssue:
+    return ValidationIssue(
+        f"Resource quota exceeded: max {limit} components per surface",
+        code="component_quota",
+        count=count,
+        limit=limit,
+    )
+
 _SPACING_TOKENS = {
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10",
     "12", "14", "16", "20", "24", "28", "32", "36", "40", "44", "48",
@@ -46,10 +95,12 @@ def _validate_spacing_tokens(component_id: str, class_name: str) -> Optional[str
 def _validate_component_props(component: Dict[str, Any]) -> Optional[str]:
     component_id = component.get("id", "<unknown>")
     if "className" in component:
-        return (
-            f"Component '{component_id}' className must be inside props; "
-            "props.className is the canonical A2UI location"
-        )
+        return f"Component '{component_id}' className must be inside props"
+    forbidden_component_props = _FORBIDDEN_PROPS.intersection(component)
+    if forbidden_component_props:
+        prop = sorted(forbidden_component_props)[0]
+        return f"Component '{component_id}' uses forbidden prop '{prop}'; use semantic catalog props"
+
     component_type = component.get("component")
     props = component.get("props", {})
     if not isinstance(props, dict):
@@ -58,18 +109,29 @@ def _validate_component_props(component: Dict[str, Any]) -> Optional[str]:
         return f"Component '{component_id}' must use the top-level children field"
     if "actionPayload" in props and not isinstance(props["actionPayload"], dict):
         return f"Component '{component_id}' actionPayload must be an object"
-    if "className" in props and not isinstance(props["className"], str):
-        return f"Component '{component_id}' className must be a string"
-    if "className" in props:
-        spacing_error = _validate_spacing_tokens(component_id, props["className"])
+    forbidden_props = _FORBIDDEN_PROPS.intersection(props)
+    if forbidden_props:
+        prop = sorted(forbidden_props)[0]
+        return f"Component '{component_id}' uses forbidden prop '{prop}'; use semantic catalog props"
+    allowed_props = COMPONENT_CONSTRAINTS.get(component_type, {}).get("allowedProps")
+    if isinstance(allowed_props, list):
+        unknown_props = set(props) - set(allowed_props)
+        if unknown_props:
+            prop = sorted(unknown_props)[0]
+            return f"Component '{component_id}' uses unsupported prop '{prop}'"
+    class_name = props.get("className")
+    if class_name is not None:
+        if not isinstance(class_name, str):
+            return f"Component '{component_id}' className must be a string"
+        spacing_error = _validate_spacing_tokens(component_id, class_name)
         if spacing_error:
             return spacing_error
+        class_tokens = {token.split(":")[-1] for token in class_name.split()}
         if component_type == "Container":
-            class_tokens = [token.split(":")[-1] for token in props["className"].split()]
-            if "maxWidth" in props and any(token.startswith("max-w-") for token in class_tokens):
-                return f"Component '{component_id}' must not combine maxWidth with max-w-* in className"
-            if "paddingX" in props and any(token.startswith("px-") for token in class_tokens):
-                return f"Component '{component_id}' must not combine paddingX with px-* in className"
+            if props.get("maxWidth") and any(token.startswith("max-w-") for token in class_tokens):
+                return f"Component '{component_id}' cannot combine maxWidth with max-w-* in className"
+            if props.get("paddingX") and any(token.startswith("px-") for token in class_tokens):
+                return f"Component '{component_id}' cannot combine paddingX with px-* in className"
 
     string_props = {
         "Heading": ("text",),
@@ -94,43 +156,37 @@ def _validate_component_props(component: Dict[str, Any]) -> Optional[str]:
         level = props.get("level")
         if level is not None and (isinstance(level, bool) or not isinstance(level, int) or level not in range(1, 5)):
             return f"Component '{component_id}' level must be an integer from 1 to 4"
-        if props.get("scale") is not None and props["scale"] not in {"sm", "md", "lg", "xl", "display"}:
-            return f"Component '{component_id}' scale is not supported"
-        if props.get("weight") is not None and props["weight"] not in {"normal", "medium", "semibold", "bold"}:
-            return f"Component '{component_id}' weight is not supported"
-        if props.get("tone") is not None and props["tone"] not in {"default", "muted", "accent", "inverse"}:
-            return f"Component '{component_id}' tone is not supported"
-        if props.get("align") is not None and props["align"] not in {"left", "center", "right"}:
-            return f"Component '{component_id}' align is not supported"
+        if props.get("scale") is not None and props["scale"] not in _allowed(component_type, "scale", {"sm", "md", "lg", "xl", "display"}):
+            return _enum_error(component_id, component_type, "scale", props["scale"])
+        if props.get("weight") is not None and props["weight"] not in _allowed(component_type, "weight", {"normal", "medium", "semibold", "bold"}):
+            return _enum_error(component_id, component_type, "weight", props["weight"])
+        if props.get("tone") is not None and props["tone"] not in _allowed(component_type, "tone", {"default", "muted", "accent", "inverse"}):
+            return _enum_error(component_id, component_type, "tone", props["tone"])
+        if props.get("align") is not None and props["align"] not in _allowed(component_type, "align", {"left", "center", "right"}):
+            return _enum_error(component_id, component_type, "align", props["align"])
     elif component_type == "Text":
-        if props.get("size") is not None and props["size"] not in {"xs", "sm", "base", "lg", "xl"}:
-            return f"Component '{component_id}' size is not supported"
-        if props.get("weight") is not None and props["weight"] not in {"normal", "medium", "semibold"}:
-            return f"Component '{component_id}' weight is not supported"
-        if props.get("tone") is not None and props["tone"] not in {"default", "muted", "accent", "inverse"}:
-            return f"Component '{component_id}' tone is not supported"
-        if props.get("align") is not None and props["align"] not in {"left", "center", "right"}:
-            return f"Component '{component_id}' align is not supported"
+        if props.get("size") is not None and props["size"] not in _allowed(component_type, "size", {"xs", "sm", "base", "lg", "xl"}):
+            return _enum_error(component_id, component_type, "size", props["size"])
+        if props.get("weight") is not None and props["weight"] not in _allowed(component_type, "weight", {"normal", "medium", "semibold"}):
+            return _enum_error(component_id, component_type, "weight", props["weight"])
+        if props.get("tone") is not None and props["tone"] not in _allowed(component_type, "tone", {"default", "muted", "accent", "inverse"}):
+            return _enum_error(component_id, component_type, "tone", props["tone"])
+        if props.get("align") is not None and props["align"] not in _allowed(component_type, "align", {"left", "center", "right"}):
+            return _enum_error(component_id, component_type, "align", props["align"])
     elif component_type == "Container":
         max_width = props.get("maxWidth")
-        if max_width is not None and max_width not in {"sm", "md", "lg", "xl", "full"}:
-            return f"Component '{component_id}' maxWidth is not supported"
-        if props.get("paddingX") is not None and props["paddingX"] not in {"none", "sm", "md", "lg"}:
-            return f"Component '{component_id}' paddingX is not supported"
+        if max_width is not None and max_width not in _allowed(component_type, "maxWidth", {"sm", "md", "lg", "xl", "full"}):
+            return _enum_error(component_id, component_type, "maxWidth", max_width)
+        if props.get("paddingX") is not None and props["paddingX"] not in _allowed(component_type, "paddingX", {"none", "sm", "md", "lg"}):
+            return _enum_error(component_id, component_type, "paddingX", props["paddingX"])
     elif component_type == "Row":
-        if props.get("justify") is not None and props["justify"] not in {"start", "center", "end", "between", "around"}:
-            return f"Component '{component_id}' justify is not supported"
-        if props.get("align") is not None and props["align"] not in {"start", "center", "end"}:
-            return f"Component '{component_id}' align is not supported"
-        if props.get("gap") is not None and props["gap"] not in {"sm", "md", "lg"}:
-            return f"Component '{component_id}' gap is not supported"
+        for prop_name in ("justify", "align", "gap"):
+            if props.get(prop_name) is not None and props[prop_name] not in _allowed(component_type, prop_name, set()):
+                return _enum_error(component_id, component_type, prop_name, props[prop_name])
     elif component_type == "Column":
-        if props.get("justify") is not None and props["justify"] not in {"start", "center", "end", "between", "around"}:
-            return f"Component '{component_id}' justify is not supported"
-        if props.get("align") is not None and props["align"] not in {"start", "center", "end"}:
-            return f"Component '{component_id}' align is not supported"
-        if props.get("gap") is not None and props["gap"] not in {"sm", "md", "lg"}:
-            return f"Component '{component_id}' gap is not supported"
+        for prop_name in ("justify", "align", "gap"):
+            if props.get(prop_name) is not None and props[prop_name] not in _allowed(component_type, prop_name, set()):
+                return _enum_error(component_id, component_type, prop_name, props[prop_name])
     elif component_type == "Grid":
         cols = props.get("cols")
         if cols is not None:
@@ -144,8 +200,8 @@ def _validate_component_props(component: Dict[str, Any]) -> Optional[str]:
                     return f"Component '{component_id}' responsive cols values must be integers from 1 to 4"
             elif isinstance(cols, bool) or not isinstance(cols, int) or cols not in range(1, 5):
                 return f"Component '{component_id}' cols must be an integer from 1 to 4 or a responsive map"
-        if props.get("gap") is not None and props["gap"] not in {"sm", "md", "lg"}:
-            return f"Component '{component_id}' gap is not supported"
+        if props.get("gap") is not None and props["gap"] not in _allowed(component_type, "gap", {"sm", "md", "lg"}):
+            return _enum_error(component_id, component_type, "gap", props["gap"])
     elif component_type == "Image":
         src = props.get("src")
         if src is not None and src:
@@ -154,22 +210,22 @@ def _validate_component_props(component: Dict[str, Any]) -> Optional[str]:
             if not (is_http_url or is_relative_path):
                 return f"Component '{component_id}' src must be a relative or HTTP(S) URL"
         if props.get("ratio") is not None and props["ratio"] not in {"wide", "tall", "square"}:
-            return f"Component '{component_id}' ratio is not supported"
+            return _enum_error(component_id, component_type, "ratio", props["ratio"])
         if props.get("fit") is not None and props["fit"] not in {"cover", "contain"}:
-            return f"Component '{component_id}' fit is not supported"
+            return _enum_error(component_id, component_type, "fit", props["fit"])
         if props.get("position") is not None and props["position"] not in {"center", "top", "bottom", "left", "right"}:
-            return f"Component '{component_id}' position is not supported"
+            return _enum_error(component_id, component_type, "position", props["position"])
     elif component_type == "Button":
         if props.get("variant") is not None and props["variant"] not in {"primary", "secondary", "outline", "ghost"}:
-            return f"Component '{component_id}' variant is not supported"
+            return _enum_error(component_id, component_type, "variant", props["variant"])
         if props.get("size") is not None and props["size"] not in {"sm", "md", "lg"}:
-            return f"Component '{component_id}' size is not supported"
+            return _enum_error(component_id, component_type, "size", props["size"])
     elif component_type == "Card":
         if props.get("variant") is not None and props["variant"] not in {"default", "soft", "outline", "elevated"}:
-            return f"Component '{component_id}' variant is not supported"
+            return _enum_error(component_id, component_type, "variant", props["variant"])
     elif component_type == "Badge":
         if props.get("variant") is not None and props["variant"] not in {"default", "neutral", "success", "warning", "danger"}:
-            return f"Component '{component_id}' variant is not supported"
+            return _enum_error(component_id, component_type, "variant", props["variant"])
     elif component_type == "DataTable":
         columns = props.get("columns")
         if columns is not None and (
@@ -190,7 +246,7 @@ def _validate_component_props(component: Dict[str, Any]) -> Optional[str]:
             return f"Component '{component_id}' inline data must be a list of objects"
     elif component_type == "Chart":
         if props.get("chartType") not in {"bar", "donut"}:
-            return f"Component '{component_id}' chartType must be 'bar' or 'donut'"
+            return _enum_error(component_id, component_type, "chartType", props.get("chartType"))
         for key in ("dataPath", "labelKey", "valueKey"):
             if not isinstance(props.get(key), str) or not props[key]:
                 return f"Component '{component_id}' requires a non-empty '{key}'"
@@ -199,7 +255,7 @@ def _validate_component_props(component: Dict[str, Any]) -> Optional[str]:
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 100:
             return f"Component '{component_id}' value must be a number from 0 to 100"
         if props.get("tone") is not None and props["tone"] not in {"default", "accent", "success"}:
-            return f"Component '{component_id}' tone is not supported"
+            return _enum_error(component_id, component_type, "tone", props["tone"])
     elif component_type == "Avatar":
         if not (isinstance(props.get("name"), str) and props["name"].strip()) and not (
             isinstance(props.get("initials"), str) and props["initials"].strip()
@@ -292,7 +348,7 @@ class A2UIValidator:
             return False, "createSurface must include a non-empty list of 'components'"
 
         if len(components) > MAX_COMPONENTS_PER_SURFACE:
-            return False, f"Resource quota exceeded: max {MAX_COMPONENTS_PER_SURFACE} components per surface"
+            return False, _quota_issue(len(components), MAX_COMPONENTS_PER_SURFACE)
 
         seen_ids = set()
         child_references: List[Tuple[str, List[str]]] = []

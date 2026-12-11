@@ -4,7 +4,7 @@ from .base import LLMResult, ModelAdapter, ProgressCallback
 
 
 class DeterministicAdapter(ModelAdapter):
-    """Offline deterministic provider used when OpenRouter is absent/fails."""
+    """Offline adapter used when no remote provider is selected or configured."""
 
     name = "deterministic"
 
@@ -23,5 +23,15 @@ class DeterministicAdapter(ModelAdapter):
             provider=self.name,
             ok=True,
             error="Offline mode does not make semantic UI decisions",
+            research={
+                "status": "skipped",
+                "required": None,
+                "attempted": False,
+                "successful_calls": 0,
+                "failed_calls": 0,
+                "fallback_used": True,
+                "reason": "Offline mode cannot make tool calls.",
+                "calls": [],
+            },
         )
 

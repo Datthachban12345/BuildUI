@@ -62,24 +62,35 @@ export async function sendPromptToAgent(
 
   const decoder = new TextDecoder();
   let buffer = '';
+  const processLine = (line: string): boolean => {
+    if (!line.startsWith('data:')) return false;
+    const data = line.slice(5).trim();
+    if (data === '[DONE]') return true;
+    let chunk: StreamChunk;
+    try {
+      chunk = JSON.parse(data) as StreamChunk;
+    } catch {
+      return false;
+    }
+    onChunk(chunk);
+    return false;
+  };
+
   while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) {
+      buffer += decoder.decode();
+      break;
+    }
     buffer += decoder.decode(value, { stream: true });
     const lines = buffer.split('\n');
     buffer = lines.pop() || '';
 
     for (const line of lines) {
-      if (!line.startsWith('data: ')) continue;
-      const data = line.slice(6).trim();
-      if (data === '[DONE]') return;
-      try {
-        onChunk(JSON.parse(data) as StreamChunk);
-      } catch {
-        // Ignore malformed SSE frames and continue reading the stream.
-      }
+      if (processLine(line)) return;
     }
   }
+  if (buffer) processLine(buffer);
 }
 
 export async function loadFixture(name: string): Promise<A2UIMessage | null> {

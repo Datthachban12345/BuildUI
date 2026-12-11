@@ -8,7 +8,7 @@
       {
         "id": "root",
         "component": "Container",
-        "props": { "maxWidth": "xl", "padding": "none" },
+        "props": { "maxWidth": "xl", "paddingX": "none" },
         "children": ["navbar", "hero-section", "services-section", "pricing-section", "contact-section", "footer"]
       },
       {

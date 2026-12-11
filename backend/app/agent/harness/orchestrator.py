@@ -35,7 +35,13 @@ class AgentOrchestrator:
             started_at = time.perf_counter()
             first_a2ui_ms: Optional[float] = None
             adapter = get_adapter()
-            provider_name = "OpenRouter" if adapter.name == "openrouter" else "Deterministic (offline)"
+            provider_names = {
+                "openrouter": "OpenRouter",
+                "gemini": "Gemini",
+                "openai": "OpenAI",
+                "deterministic": "Deterministic (offline)",
+            }
+            provider_name = provider_names.get(adapter.name, adapter.name)
             yield _sse_event("console", {
                 "level": "info",
                 "message": f"Bắt đầu xử lý bằng {provider_name}",
@@ -99,6 +105,32 @@ class AgentOrchestrator:
                 yield _done()
                 return
 
+            if result.research:
+                research_status = result.research.get("status", "unknown")
+                if research_status in {"failed", "partial", "required_but_missing", "skipped"}:
+                    message = (
+                        "Không tra cứu được Astryx; tiếp tục theo catalog BuildUI."
+                        if research_status == "required_but_missing"
+                        else f"Astryx research {research_status}; tiếp tục theo fallback có giới hạn."
+                    )
+                    yield _sse_event("console", {
+                        "level": "warning",
+                        "message": message,
+                        "data": result.research,
+                    })
+                elif research_status == "success":
+                    yield _sse_event("console", {
+                        "level": "info",
+                        "message": "Agent đã tra cứu Astryx cho yêu cầu này.",
+                        "data": result.research,
+                    })
+                elif research_status == "not_required":
+                    yield _sse_event("console", {
+                        "level": "info",
+                        "message": "Yêu cầu này không cần tra cứu Astryx.",
+                        "data": result.research,
+                    })
+
             if result.fallback_reason:
                 if result.provider != adapter.name:
                     yield _sse_event("console", {
@@ -139,7 +171,11 @@ class AgentOrchestrator:
             if response_data is not None:
                 yield _sse_event("console", {
                     "level": "info",
-                    "message": "Phản hồi từ model" if result.provider == "openrouter" else "Kết quả xử lý",
+                    "message": (
+                        "Phản hồi từ model"
+                        if result.provider in {"openrouter", "gemini", "openai"}
+                        else "Kết quả xử lý"
+                    ),
                     "data": response_data,
                 })
 

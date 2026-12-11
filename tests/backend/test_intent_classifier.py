@@ -121,3 +121,4 @@ def test_single_turn_keeps_canvas_safe_when_model_returns_invalid_json_result():
     assert not result.ok
     assert result.a2ui is None
     assert "Canvas được giữ nguyên" in (result.text or "")
+    assert "sau các lần tự sửa" in (result.text or "")

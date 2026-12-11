@@ -114,12 +114,28 @@ pnpm run benchmark:agent
 The E2E suite launches deterministic backend and frontend servers and stops them
 when the run finishes. Run the agent benchmark while the backend is available;
 it uses the configured provider. Deterministic offline runs report token usage
-as unavailable because no model tokens are consumed or returned. OpenRouter
+as unavailable because no model tokens are consumed or returned. Remote model
 requests do not set an output token cap; token usage is measured only.
 `npm run dev` starts the backend and frontend, runs one benchmark sample in the
 same terminal, then leaves the app running. Benchmark results appear under the
-`[BENCH]` prefix; OpenRouter usage is reported when available. Press Ctrl+C to
+`[BENCH]` prefix; provider usage is reported when available. Press Ctrl+C to
 stop both servers.
+
+### Chọn nhà cung cấp model
+
+Trong `backend/.env`, chọn một giá trị cho `LLM_PROVIDER`:
+
+```dotenv
+LLM_PROVIDER=gemini       # GEMINI_API_KEY
+# LLM_PROVIDER=openrouter # OPENROUTER_API_KEY
+# LLM_PROVIDER=openai     # OPENAI_API_KEY (ChatGPT API; `chatgpt` is an alias)
+```
+
+Sau khi đổi provider, khởi động lại backend. `LLM_PROVIDER=auto` tự chọn key
+đầu tiên theo thứ tự OpenRouter, Gemini, OpenAI; chọn tên tường minh để đổi qua
+lại khi có nhiều key. Model có thể thay bằng `GEMINI_MODEL`, `OPENROUTER_MODEL`
+hoặc `OPENAI_MODEL`. Key ChatGPT Plus/Pro không thay thế `OPENAI_API_KEY`; API
+được tính phí riêng qua OpenAI.
 
 ## Chạy ứng dụng
 

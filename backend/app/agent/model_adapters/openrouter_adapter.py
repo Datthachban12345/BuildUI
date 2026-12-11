@@ -3,14 +3,24 @@ import json
 import asyncio
 import httpx
 import re
+import time
 from typing import Any, Dict, List, Optional
 
 from .base import LLMResult, ModelAdapter, ProgressCallback
 from ..prompts.apple_designer import AppleDesignerPrompt
 from ..sanitizers import normalize_component_class_name, sanitize_message
-from ..validators.a2ui_validator import ASTRYX_ALLOWED_COMPONENTS, A2UIValidator
+from ..validators.a2ui_validator import ASTRYX_ALLOWED_COMPONENTS, A2UIValidator, ValidationIssue
+from ..research.astryx_cli import AstryxCLIProvider, get_astryx_cli_provider
+from ..research.decision import (
+    DECISION_ARGUMENT_SCHEMA,
+    DECISION_GUIDANCE,
+    normalize_decision_arguments,
+)
 # Happy path executes once; on validation/parse error, run bounded self-repair retries.
 _MAX_ATTEMPTS = 3
+_MAX_TOOL_ROUNDS = 3
+_MAX_TOOL_CALLS = 5
+_MAX_RESEARCH_CONTEXT_CHARS = 24_000
 _ACTION_KEYS = ("createSurface", "updateComponents", "updateDataModel")
 
 _COMPONENT_ALIASES = {
@@ -147,6 +157,81 @@ def _is_a2ui_envelope(obj: Any) -> bool:
     return len(present) == 1
 
 
+def _merge_tool_call_delta(
+    calls: Dict[int, Dict[str, Any]],
+    delta_calls: Any,
+) -> None:
+    if not isinstance(delta_calls, list):
+        return
+    for item in delta_calls:
+        if not isinstance(item, dict):
+            continue
+        index = item.get("index")
+        if not isinstance(index, int):
+            continue
+        call = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
+        if isinstance(item.get("id"), str):
+            call["id"] = item["id"]
+        function = item.get("function")
+        if not isinstance(function, dict):
+            continue
+        if isinstance(function.get("name"), str):
+            call["name"] += function["name"]
+        if isinstance(function.get("arguments"), str):
+            call["arguments"] += function["arguments"]
+
+
+def _research_summary(
+    required: Optional[bool],
+    calls: List[Dict[str, Any]],
+    *,
+    required_but_missing: bool = False,
+    reason: Optional[str] = None,
+) -> Dict[str, Any]:
+    successes = sum(1 for call in calls if call.get("status") == "success")
+    partials = sum(1 for call in calls if call.get("status") == "partial")
+    failures = len(calls) - successes - partials
+    has_research_data = successes > 0 or partials > 0
+    if (required_but_missing and partials == 0) or (required is True and not has_research_data):
+        status = "required_but_missing"
+    elif required is False and not calls:
+        status = "not_required"
+    elif partials or (successes and failures):
+        status = "partial"
+    elif successes:
+        status = "success"
+    elif required is None:
+        status = "skipped"
+    else:
+        status = "failed"
+    return {
+        "status": status,
+        "required": required,
+        "attempted": bool(calls),
+        "successful_calls": successes,
+        "partial_calls": partials,
+        "failed_calls": failures,
+        "fallback_used": status in {"partial", "failed", "required_but_missing", "skipped"},
+        "reason": reason,
+        "calls": calls,
+    }
+
+
+def _research_decision_tool() -> Dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": "buildui_research_decision",
+            "description": DECISION_GUIDANCE,
+            "parameters": DECISION_ARGUMENT_SCHEMA,
+        },
+    }
+
+
+def _has_research_data(calls: List[Dict[str, Any]]) -> bool:
+    return any(call.get("status") in {"success", "partial"} for call in calls)
+
+
 def _normalize_create_surface(message: Dict[str, Any]) -> Dict[str, Any]:
     """Flatten model-emitted nested components into A2UI node references and
     drop structurally broken nodes so they cannot poison the validator.
@@ -224,6 +309,7 @@ def _normalize_create_surface(message: Dict[str, Any]) -> Dict[str, Any]:
                 )
                 if title is not None:
                     props.setdefault("title", title)
+                props.pop("name", None)
                 props.setdefault(
                     "description",
                     component.get("description") or component.get("text")
@@ -394,9 +480,21 @@ def _normalize_create_surface(message: Dict[str, Any]) -> Dict[str, Any]:
     component_by_id = {component["id"]: component for component in components}
 
     top_level_ids = [node_id for node_id in section_ids if node_id in component_by_id]
+
+    def order_page_sections(section_ids: List[str]) -> List[str]:
+        ordered = list(dict.fromkeys(section_ids))
+        if "navbar" in ordered:
+            ordered.remove("navbar")
+            ordered.insert(0, "navbar")
+        if "footer" in ordered and len(ordered) > 1:
+            ordered.remove("footer")
+            ordered.append("footer")
+        return ordered
+
+    top_level_ids = order_page_sections(top_level_ids)
     if "root" not in nodes:
         root: Dict[str, Any] = {"id": "root", "component": "Container",
-                                "props": {"maxWidth": "xl", "className": "bg-white"}}
+                                "props": {"maxWidth": "xl"}}
         if top_level_ids:
             root["children"] = top_level_ids
         components.insert(0, root)
@@ -412,7 +510,7 @@ def _normalize_create_surface(message: Dict[str, Any]) -> Dict[str, Any]:
                 node_id for node_id in top_level_ids
                 if parent_of(node_id) is None
             ]
-        component_by_id["root"]["children"] = top_level_ids
+        component_by_id["root"]["children"] = order_page_sections(top_level_ids)
 
     # `children` is the canonical tree edge. If a model also listed every node
     # under root, prefer the more specific nested parent and remove duplicate
@@ -486,14 +584,14 @@ def _flatten_nested_create_surface(message: Dict[str, Any]) -> Dict[str, Any]:
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "openrouter/free"
-def _configured_timeout() -> Optional[float]:
-    """Read OPENROUTER_TIMEOUT; a blank, `none`, `unlimited` or `0` value means no limit.
+def _configured_timeout(env_name: str = "OPENROUTER_TIMEOUT") -> Optional[float]:
+    """Read a provider timeout; blank, `none`, `unlimited` or `0` means no limit.
 
     The free model pool can take several minutes to finish a completion, so a
     short cap (the old 45s default) makes most requests die mid-stream. The
     default is therefore unlimited; set a number of seconds to re-enable a cap.
     """
-    raw = os.getenv("OPENROUTER_TIMEOUT", "").strip()
+    raw = os.getenv(env_name, "").strip()
     if raw.lower() in ("", "none", "unlimited", "0"):
         return None
     return float(raw)
@@ -643,20 +741,27 @@ def _partial_create_surface(
 
 
 class OpenRouterAdapter(ModelAdapter):
-    """Gateway adapter: reach OpenAI / Claude / Gemini model IDs through one key.
+    """OpenAI-compatible streaming adapter with provider-specific configuration.
 
-    Configure `OPENROUTER_API_KEY` and optionally `OPENROUTER_MODEL`
-    (e.g. `openai/gpt-4o`, `anthropic/claude-3.5-sonnet`, `google/gemini-flash-1.5`)
-    or `OPENROUTER_BASE_URL` for a compatible proxy.
+    Provider subclasses reuse the same A2UI, Astryx-tool and repair flow while
+    changing only endpoint, model, key and timeout settings.
     """
 
     name = "openrouter"
+    provider_label = "OpenRouter"
+    api_key_env = "OPENROUTER_API_KEY"
+    model_env = "OPENROUTER_MODEL"
+    default_model = DEFAULT_MODEL
+    base_url_env = "OPENROUTER_BASE_URL"
+    default_base_url = DEFAULT_BASE_URL
+    timeout_env = "OPENROUTER_TIMEOUT"
 
-    def __init__(self) -> None:
-        self.api_key = os.getenv("OPENROUTER_API_KEY")
-        self.model = os.getenv("OPENROUTER_MODEL", DEFAULT_MODEL)
-        self.base_url = os.getenv("OPENROUTER_BASE_URL", DEFAULT_BASE_URL).rstrip("/")
-        self.timeout = DEFAULT_TIMEOUT
+    def __init__(self, astryx_provider: Optional[AstryxCLIProvider] = None) -> None:
+        self.api_key = os.getenv(self.api_key_env)
+        self.model = os.getenv(self.model_env, self.default_model)
+        self.base_url = os.getenv(self.base_url_env, self.default_base_url).rstrip("/")
+        self.timeout = _configured_timeout(self.timeout_env)
+        self.astryx_provider = astryx_provider or get_astryx_cli_provider()
 
     async def available(self) -> bool:
         return bool(self.api_key)
@@ -668,39 +773,79 @@ class OpenRouterAdapter(ModelAdapter):
         progress_callback: Optional[ProgressCallback] = None,
     ) -> LLMResult:
         if not await self.available():
-            return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error="OPENROUTER_API_KEY missing")
+            return LLMResult(
+                text=None,
+                a2ui=None,
+                provider=self.name,
+                ok=False,
+                error=f"{self.api_key_env} missing",
+                research={
+                    "status": "skipped",
+                    "required": None,
+                    "attempted": False,
+                    "successful_calls": 0,
+                    "failed_calls": 0,
+                    "fallback_used": True,
+                    "reason": f"{self.provider_label} is unavailable; no model could choose Astryx research.",
+                    "calls": [],
+                },
+            )
 
         system_prompt = AppleDesignerPrompt.one_turn_system()
         user_payload = AppleDesignerPrompt.one_turn_user_prompt(
             prompt,
             json.dumps(trimmed_context or {}, ensure_ascii=False),
         )
-        history: List[Dict[str, str]] = [
+        history: List[Dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_payload},
         ]
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
-            "HTTP-Referer": "http://localhost:5173",
-            "X-Title": "BuildUI Agent Harness",
         }
+        if self.name == "openrouter":
+            headers.update({
+                "HTTP-Referer": "http://localhost:5173",
+                "X-Title": "BuildUI Agent Harness",
+            })
         last_error = "unknown"
         total_usage: Dict[str, int] = {}
-        attempt_limit = _MAX_ATTEMPTS
+        attempt = 0
+        tool_rounds = 0
+        research_required: Optional[bool] = None
+        research_reason: Optional[str] = None
+        research_calls: List[Dict[str, Any]] = []
+        research_context_chars = 0
+        required_but_missing = False
 
-        for attempt in range(1, attempt_limit + 1):
+        while attempt < _MAX_ATTEMPTS:
+            decision_required = research_required is None
             body: Dict[str, Any] = {
                 "model": self.model,
                 "messages": list(history),
                 "temperature": 0.4,
-                "response_format": {"type": "json_object"},
                 "stream": True,
                 "stream_options": {"include_usage": True},
+                "tools": [
+                    *([_research_decision_tool()] if decision_required else []),
+                    *self.astryx_provider.tool_definitions(),
+                ],
+                "tool_choice": (
+                    {
+                        "type": "function",
+                        "function": {"name": "buildui_research_decision"},
+                    }
+                    if decision_required
+                    else "auto"
+                ),
             }
+            if research_required is not None and not decision_required:
+                body["response_format"] = {"type": "json_object"}
             try:
                 streamed_raw = ""
                 streamed_reasoning = ""
+                streamed_tool_calls: Dict[int, Dict[str, Any]] = {}
                 parsed_components: List[Dict[str, Any]] = []
                 previous_nodes: Dict[str, Dict[str, Any]] = {}
                 progress_started = False
@@ -754,10 +899,18 @@ class OpenRouterAdapter(ModelAdapter):
                                     continue
                                 if not isinstance(delta, dict):
                                     continue
+                                _merge_tool_call_delta(
+                                    streamed_tool_calls,
+                                    delta.get("tool_calls"),
+                                )
                                 content = delta.get("content")
                                 if isinstance(content, str) and content:
                                     streamed_raw += content
-                                    if progress_callback and attempt == 1:
+                                    research_ready = (
+                                        research_required is False
+                                        or (research_required is True and bool(research_calls))
+                                    )
+                                    if progress_callback and attempt == 0 and research_ready:
                                         completed = _extract_complete_component_objects(streamed_raw)
                                         if len(completed) > len(parsed_components):
                                             parsed_components = completed
@@ -799,30 +952,320 @@ class OpenRouterAdapter(ModelAdapter):
                         total_usage[key] = total_usage.get(key, 0) + value
             except httpx.HTTPError as exc:
                 last_error = f"network error: {exc}"
-                return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error)
+                return LLMResult(
+                    text=None,
+                    a2ui=None,
+                    provider=self.name,
+                    ok=False,
+                    error=last_error,
+                    research=_research_summary(research_required, research_calls, required_but_missing=required_but_missing, reason=research_reason),
+                )
 
             if res.status_code == 429 or res.status_code >= 500:
                 last_error = f"HTTP {res.status_code}: {response_body[:200]}"
-                return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error)
+                return LLMResult(
+                    text=None,
+                    a2ui=None,
+                    provider=self.name,
+                    ok=False,
+                    error=last_error,
+                    research=_research_summary(research_required, research_calls, required_but_missing=required_but_missing, reason=research_reason),
+                )
             if res.status_code != 200:
-                return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=f"HTTP {res.status_code}: {response_body[:200]}")
+                return LLMResult(
+                    text=None,
+                    a2ui=None,
+                    provider=self.name,
+                    ok=False,
+                    error=f"HTTP {res.status_code}: {response_body[:200]}",
+                    research=_research_summary(research_required, research_calls, required_but_missing=required_but_missing, reason=research_reason),
+                )
+
+            ordered_tool_calls = [
+                streamed_tool_calls[index]
+                for index in sorted(streamed_tool_calls)
+            ]
+            if ordered_tool_calls:
+                if tool_rounds >= _MAX_TOOL_ROUNDS:
+                    required_but_missing = (
+                        research_required is True
+                        and not _has_research_data(research_calls)
+                    )
+                    last_error = "Tool-call round limit reached"
+                    break
+
+                assistant_tool_calls = []
+                tool_messages = []
+                for index, call in enumerate(ordered_tool_calls):
+                    tool_call_id = call["id"] or f"buildui-tool-{tool_rounds}-{index}"
+                    assistant_tool_calls.append({
+                        "id": tool_call_id,
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    })
+                    try:
+                        arguments = json.loads(call["arguments"])
+                    except (TypeError, json.JSONDecodeError):
+                        arguments = None
+
+                    if call["name"] == "buildui_research_decision":
+                        if research_required is not None:
+                            tool_result = {
+                                "status": "already_decided",
+                                "required": research_required,
+                                "reason": research_reason,
+                            }
+                        else:
+                            decision_required_value, research_reason, decision_recovered = (
+                                normalize_decision_arguments(arguments, prompt)
+                            )
+                            research_required = decision_required_value
+                            required_but_missing = False
+                            if not research_required:
+                                tool_result = {
+                                    "status": "not_required",
+                                    "reason": research_reason,
+                                }
+                                if decision_recovered:
+                                    tool_result["decision_recovered"] = True
+                            else:
+                                lookup_name = "astryx_search"
+                                lookup_query = " ".join(
+                                    (research_reason or prompt).split()
+                                )[:160]
+                                tool_started = time.perf_counter()
+                                try:
+                                    lookup_result = await self.astryx_provider.execute(
+                                        lookup_name,
+                                        {"query": lookup_query, "type": None, "limit": 3},
+                                    )
+                                except (OSError, RuntimeError, asyncio.TimeoutError, ValueError) as exc:
+                                    lookup_result = {
+                                        "status": "failed",
+                                        "error": f"Astryx provider failed: {type(exc).__name__}",
+                                    }
+                                if not isinstance(lookup_result, dict):
+                                    lookup_result = {
+                                        "status": "failed",
+                                        "error": "Astryx provider returned an invalid result.",
+                                    }
+                                lookup_status = lookup_result.get("status", "failed")
+                                research_calls.append({
+                                    "tool": lookup_name,
+                                    "status": lookup_status,
+                                    "code": lookup_result.get("code"),
+                                    "error_type": lookup_result.get("error_type"),
+                                    "cli_version": lookup_result.get("cli_version"),
+                                    "duration_ms": round((time.perf_counter() - tool_started) * 1000, 1),
+                                })
+                                required_but_missing = lookup_status not in {"success", "partial"}
+                                tool_result = {
+                                    "status": "required",
+                                    "reason": research_reason,
+                                    "lookup": {
+                                        "tool": lookup_name,
+                                        "result": lookup_result,
+                                    },
+                                }
+                                if decision_recovered:
+                                    tool_result["decision_recovered"] = True
+                                if progress_callback:
+                                    await progress_callback({
+                                        "type": "console",
+                                        "payload": {
+                                            "level": "warning" if decision_recovered or lookup_status in {"failed", "timeout", "unavailable"} else "info",
+                                            "message": (
+                                                f"{lookup_name}: {lookup_status}"
+                                                + (" (decision arguments normalized)" if decision_recovered else "")
+                                            ),
+                                            "data": {
+                                                "code": lookup_result.get("code"),
+                                                "error_type": lookup_result.get("error_type"),
+                                                "cli_version": lookup_result.get("cli_version"),
+                                            },
+                                        },
+                                    })
+                    elif call["name"] in {
+                        "astryx_search",
+                        "astryx_component",
+                        "astryx_docs",
+                        "astryx_template",
+                        "astryx_build",
+                    }:
+                        if research_required is not True:
+                            research_required = True
+                            research_reason = research_reason or (
+                                "The model selected a relevant Astryx lookup while designing the UI."
+                            )
+                        if len(research_calls) >= _MAX_TOOL_CALLS:
+                            required_but_missing = not _has_research_data(research_calls)
+                            research_calls.append({
+                                "tool": call["name"],
+                                "status": "failed",
+                                "code": "tool_call_limit",
+                            })
+                            tool_result = {
+                                "status": "failed",
+                                "error": "Per-request Astryx tool-call limit reached.",
+                            }
+                        else:
+                            tool_started = time.perf_counter()
+                            try:
+                                tool_result = await self.astryx_provider.execute(call["name"], arguments)
+                            except (OSError, RuntimeError, asyncio.TimeoutError, ValueError) as exc:
+                                tool_result = {
+                                    "status": "failed",
+                                    "error": f"Astryx provider failed: {type(exc).__name__}",
+                                }
+                            if not isinstance(tool_result, dict):
+                                tool_result = {
+                                    "status": "failed",
+                                    "error": "Astryx provider returned an invalid result.",
+                                }
+                            call_status = tool_result.get("status", "failed")
+                            research_calls.append({
+                                "tool": call["name"],
+                                "status": call_status,
+                                "code": tool_result.get("code"),
+                                "error_type": tool_result.get("error_type"),
+                                "cli_version": tool_result.get("cli_version"),
+                                "duration_ms": round((time.perf_counter() - tool_started) * 1000, 1),
+                            })
+                            if call_status in {"success", "partial"}:
+                                required_but_missing = False
+                    else:
+                        tool_result = {
+                            "status": "failed",
+                            "error": "Tool is not allowlisted.",
+                        }
+
+                    tool_content = json.dumps(tool_result, ensure_ascii=False)
+                    decision_lookup = (
+                        tool_result.get("lookup")
+                        if call["name"] == "buildui_research_decision"
+                        and isinstance(tool_result, dict)
+                        else None
+                    )
+                    decision_lookup_name = (
+                        decision_lookup.get("tool")
+                        if isinstance(decision_lookup, dict)
+                        and isinstance(decision_lookup.get("tool"), str)
+                        else None
+                    )
+                    is_research_result = call["name"].startswith("astryx_") or decision_lookup_name is not None
+                    if (
+                        is_research_result
+                        and research_context_chars + len(tool_content) > _MAX_RESEARCH_CONTEXT_CHARS
+                    ):
+                        required_but_missing = not _has_research_data(research_calls)
+                        tool_result = {
+                            "status": "failed",
+                            "error": "Per-request Astryx research context limit reached.",
+                        }
+                        tool_content = json.dumps(tool_result, ensure_ascii=False)
+                        if research_calls and research_calls[-1].get("tool") in {
+                            call["name"],
+                            decision_lookup_name,
+                        }:
+                            research_calls[-1]["status"] = "failed"
+                            research_calls[-1]["code"] = "research_context_limit"
+                    if is_research_result:
+                        research_context_chars += len(tool_content)
+
+                    tool_messages.append({
+                        "role": "tool",
+                        "tool_call_id": tool_call_id,
+                        "content": tool_content,
+                    })
+                    if progress_callback:
+                        await progress_callback({
+                            "type": "console",
+                            "payload": {
+                                "level": "info" if tool_result.get("status") in {"success", "required", "not_required"} else "warning",
+                                "message": f"{call['name']}: {tool_result.get('status', 'failed')}",
+                                "data": {
+                                    "code": tool_result.get("code"),
+                                    "error_type": tool_result.get("error_type"),
+                                    "cli_version": tool_result.get("cli_version"),
+                                },
+                            },
+                        })
+                history.append({
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": assistant_tool_calls,
+                })
+                history.extend(tool_messages)
+                tool_rounds += 1
+                continue
 
             raw = streamed_raw or streamed_reasoning or None
             if raw is None:
-                last_error = "OpenRouter returned an empty completion (likely token cap)"
-                return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error, usage=total_usage or None)
+                last_error = f"{self.provider_label} returned an empty completion (likely token cap)"
+                return LLMResult(
+                    text=None,
+                    a2ui=None,
+                    provider=self.name,
+                    ok=False,
+                    error=last_error,
+                    usage=total_usage or None,
+                    research=_research_summary(research_required, research_calls, required_but_missing=required_but_missing, reason=research_reason),
+                )
 
+            attempt += 1
             repair_error: Optional[str] = None
+            repair_issue: Optional[ValidationIssue] = None
+            repair_previous_output: Optional[str] = None
+            research_repair = False
             try:
                 parsed = json.loads(_strip_code_fences(raw))
             except json.JSONDecodeError as exc:
                 repair_error = f"Invalid JSON from model: {exc}"
             else:
                 if isinstance(parsed, dict) and isinstance(parsed.get("answer"), str):
-                    return LLMResult(text=parsed["answer"].strip(), a2ui=None, provider=self.name, usage=total_usage or None)
+                    if research_required is True and not research_calls:
+                        repair_error = (
+                            "Research was marked required but no Astryx lookup was attempted. "
+                            "Use an appropriate Astryx tool before answering."
+                        )
+                        required_but_missing = True
+                        research_repair = True
+                    else:
+                        return LLMResult(
+                            text=parsed["answer"].strip(),
+                            a2ui=None,
+                            provider=self.name,
+                            usage=total_usage or None,
+                            research=_research_summary(
+                                research_required,
+                                research_calls,
+                                required_but_missing=required_but_missing,
+                                reason=research_reason,
+                            ),
+                        )
 
-                if _is_a2ui_envelope(parsed):
-                    if "createSurface" in parsed:
+                elif _is_a2ui_envelope(parsed):
+                    if research_required is None:
+                        repair_error = (
+                            "Before returning A2UI, call buildui_research_decision and state whether "
+                            "Astryx research is required."
+                        )
+                        required_but_missing = True
+                        research_reason = "Model did not invoke the required research decision tool."
+                        research_repair = True
+                    elif research_required and not research_calls:
+                        repair_error = (
+                            "Astryx research was marked required but no lookup was attempted. "
+                            "Use the relevant Astryx search, component, docs, template, or build tool."
+                        )
+                        required_but_missing = True
+                        research_repair = True
+                    elif research_required and not _has_research_data(research_calls):
+                        required_but_missing = True
+                    if repair_error is None and "createSurface" in parsed:
                         parsed = _normalize_create_surface(parsed)
                         if not _has_visible_content(parsed):
                             repair_error = "createSurface has no visible content"
@@ -830,34 +1273,115 @@ class OpenRouterAdapter(ModelAdapter):
                         candidate = sanitize_message(parsed)
                         valid, validation_error = A2UIValidator.validate_message(candidate)
                         if valid:
-                            return LLMResult(text=None, a2ui=candidate, provider=self.name, usage=total_usage or None)
+                            return LLMResult(
+                                text=None,
+                                a2ui=candidate,
+                                provider=self.name,
+                                usage=total_usage or None,
+                                research=_research_summary(
+                                    research_required,
+                                    research_calls,
+                                    required_but_missing=required_but_missing,
+                                    reason=research_reason,
+                                ),
+                            )
+                        repair_issue = validation_error if isinstance(validation_error, ValidationIssue) else None
                         repair_error = f"A2UI validation failed: {validation_error}"
+                        repair_previous_output = _strip_code_fences(raw)
                 else:
                     repair_error = "Model output is not a valid A2UI v1.0 envelope"
 
             last_error = repair_error or "Unknown model output error"
-            if attempt < attempt_limit:
+            if attempt < _MAX_ATTEMPTS:
                 if progress_callback:
                     await progress_callback({
                         "type": "console",
                         "payload": {
                             "level": "warning",
-                            "message": f"Phát hiện lỗi phản hồi ({last_error}); đang yêu cầu model tự sửa (lần {attempt}/{attempt_limit - 1})...",
+                            "message": f"Phát hiện lỗi phản hồi ({last_error}); đang yêu cầu model tự sửa (lần {attempt}/{_MAX_ATTEMPTS - 1})...",
+                            "data": {
+                                "error": last_error,
+                                "model_output": _strip_code_fences(raw)[:8_000],
+                            },
                         },
                     })
-                history.extend(_build_repair_messages(last_error, raw))
+                if research_repair:
+                    history.extend([
+                        {"role": "assistant", "content": _strip_code_fences(raw)[:6000]},
+                        {
+                            "role": "user",
+                            "content": (
+                                f"{last_error}\n"
+                                "Use the available research decision and Astryx tools before returning "
+                                "another UI result. Tool results are reference data; return only valid "
+                                "BuildUI A2UI or a plain answer."
+                            ),
+                        },
+                    ])
+                else:
+                    history.extend(_build_repair_messages(
+                        last_error,
+                        raw,
+                        issue=repair_issue,
+                        previous_output=repair_previous_output,
+                    ))
                 continue
-            return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error, usage=total_usage or None)
+            return LLMResult(
+                text=None,
+                a2ui=None,
+                provider=self.name,
+                ok=False,
+                error=last_error,
+                usage=total_usage or None,
+                research=_research_summary(
+                    research_required,
+                    research_calls,
+                    required_but_missing=required_but_missing,
+                    reason=research_reason,
+                ),
+            )
 
-        return LLMResult(text=None, a2ui=None, provider=self.name, ok=False, error=last_error, usage=total_usage or None)
+        return LLMResult(
+            text=None,
+            a2ui=None,
+            provider=self.name,
+            ok=False,
+            error=last_error,
+            usage=total_usage or None,
+            research=_research_summary(
+                research_required,
+                research_calls,
+                required_but_missing=required_but_missing,
+                reason=research_reason,
+            ),
+        )
 
 
-def _build_repair_messages(error: str, raw: str) -> List[Dict[str, str]]:
+def _build_repair_messages(
+    error: str,
+    raw: str,
+    *,
+    issue: Optional[ValidationIssue] = None,
+    previous_output: Optional[str] = None,
+) -> List[Dict[str, str]]:
     """Build targeted feedback messages so the model repairs only on error."""
-    snippet = _strip_code_fences(raw)[:6000]
+    snippet = previous_output if previous_output is not None else _strip_code_fences(raw)[:6000]
+    if issue is not None and issue.code == "component_quota":
+        count = issue.count if issue.count is not None else "the reported"
+        limit = issue.limit if issue.limit is not None else "the configured"
+        quota_instruction = (
+            f"The response contains {count} components, but this surface may contain at most {limit}. "
+            "Reduce the component count without discarding requested visible content. Use the surface "
+            "dataModel for repeated records/items instead of creating one A2UI node per repeated item; "
+            "keep the root, every retained node's id, and all explicit children relationships valid. "
+            "Return one complete corrected envelope, never a root-only placeholder."
+        )
+    else:
+        quota_instruction = ""
     instruction = (
         f"Your previous response failed host validation with this exact error:\n"
         f"{error}\n\n"
+        f"{quota_instruction}\n"
         "Repair the JSON to fix ONLY this error while preserving all valid ids, existing "
         "components, and requested user content. Follow the Astryx A2UI v1.0 contract strictly "
         "(e.g., version='1.0', exactly one of createSurface/updateComponents/updateDataModel "

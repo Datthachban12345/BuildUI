@@ -9,7 +9,7 @@ from fastapi.responses import StreamingResponse
 from dotenv import load_dotenv
 
 from .agent.harness.orchestrator import AgentOrchestrator
-from .agent.model_adapters.registry import configured_provider
+from .agent.model_adapters.registry import get_adapter
 
 # Load environment variables.
 # main.py lives at backend/app/main.py, so backend/.env is two levels up.
@@ -40,14 +40,14 @@ class ChatRequest(BaseModel):
 
 @app.get("/api/health")
 async def health_check():
-    provider = configured_provider()
+    adapter = get_adapter()
     return {
         "status": "healthy",
         "service": "buildui-agent-harness",
         "protocol": "A2UI v1.0",
-        "llm_provider": provider,
-        "llm_configured": provider != "deterministic",
-        "fallback": "deterministic" if provider == "deterministic" else "on-error"
+        "llm_provider": adapter.name,
+        "llm_configured": bool(getattr(adapter, "api_key", None)),
+        "fallback": "deterministic" if adapter.name == "deterministic" else "on-error"
     }
 
 @app.post("/api/agent/chat")

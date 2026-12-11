@@ -1,0 +1,11 @@
+{
+  "version": "2.1",
+  "catalogId": "astryx-web-v1",
+  "root": {"id": "root", "component": "Container", "relationshipField": "children"},
+  "quota": {"maxComponentsPerSurface": 200},
+  "styling": {
+    "modelFacing": "semantic-props-plus-className",
+    "forbiddenProps": ["style"]
+  },
+  "breakpoints": ["base", "sm", "md", "lg"]
+}

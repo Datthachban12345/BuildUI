@@ -11,11 +11,13 @@ import pytest
 
 from backend.app.agent.model_adapters.base import LLMResult, make_trimmed_context
 from backend.app.agent.model_adapters.registry import get_adapter, configured_provider
+from backend.app.agent.model_adapters.native_adapters import GeminiAdapter, OpenAIAdapter
 from backend.app.agent.model_adapters.openrouter_adapter import (
     OpenRouterAdapter,
     _extract_completion_content,
     _flatten_nested_create_surface,
     _has_visible_content,
+    _build_repair_messages,
 )
 from backend.app.agent.prompts.apple_designer import AppleDesignerPrompt
 from backend.app.agent.design.layout_patterns import select_pattern, build_design_prior
@@ -25,12 +27,59 @@ from backend.app.agent.generators.polish import polish_create_surface
 from backend.app.agent.validators.a2ui_validator import (
     A2UIValidator,
     MAX_COMPONENTS_PER_SURFACE,
+    ValidationIssue,
     contains_dangerous_content,
 )
 from backend.app.agent.validators.design_validator import assess_design_quality
 from backend.app.agent.harness.orchestrator import AgentOrchestrator
 from backend.app.agent.planners.ui_planner import UIPlanner
 from backend.app.agent.sanitizers import sanitize_message
+
+
+class FakeResearchDecisionResponse:
+    status_code = 200
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return None
+
+    async def aread(self):
+        return b""
+
+    async def aiter_lines(self):
+        tool_call = {
+            "index": 0,
+            "id": "research-decision",
+            "type": "function",
+            "function": {
+                "name": "buildui_research_decision",
+                "arguments": json.dumps({
+                    "required": True,
+                    "reason": "Automatically match the requested UI components against Astryx.",
+                }),
+            },
+        }
+        yield f'data: {json.dumps({"choices": [{"delta": {"tool_calls": [tool_call]}}]})}'
+        yield "data: [DONE]"
+
+
+class FakeAstryxProvider:
+    @staticmethod
+    def tool_definitions():
+        return [{"type": "function", "function": {"name": "astryx_search"}}]
+
+    async def execute(self, *_args):
+        return {
+            "status": "success",
+            "response": {
+                "apiVersion": 1,
+                "type": "search",
+                "data": {"results": [{"name": "Button"}]},
+                "meta": {"answeredBy": {"cli": "0.7.20"}},
+            },
+        }
 
 
 def test_layout_prior_is_advisory_and_unknown_brief_stays_creative():
@@ -68,6 +117,9 @@ def test_prompt_catalog_is_generated_from_shared_manifest():
     assert "{{CATALOG_ID}}" not in system_prompt
     for component in ("Column", "Chart", "Progress", "Avatar"):
         assert f"- {component} {{" in system_prompt
+    assert "- Text.props.size: xs | sm | base | lg | xl | 2xl | 3xl | 4xl | 5xl | 6xl" in system_prompt
+    assert "- Button.props.size: sm | md | lg" in system_prompt
+    assert "A className utility value does not make that value valid for a semantic prop enum." in system_prompt
 
 
 def test_dashboard_normalizer_preserves_authored_shell_and_renderer_props():
@@ -107,6 +159,35 @@ def test_dashboard_normalizer_preserves_authored_shell_and_renderer_props():
     assert A2UIValidator.validate_message(normalized) == (True, None)
 
 
+def test_normalizer_places_custom_sections_before_footer_and_keeps_navbar_first():
+    message = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "page-main",
+            "components": [
+                {
+                    "id": "root",
+                    "component": "Container",
+                    "children": ["footer", "hero", "categories", "navbar"],
+                },
+                {"id": "footer", "component": "Container"},
+                {"id": "hero", "component": "Container"},
+                {"id": "categories", "component": "Container"},
+                {"id": "navbar", "component": "Container"},
+            ],
+        },
+    }
+
+    normalized = _flatten_nested_create_surface(message)
+    nodes = {
+        component["id"]: component
+        for component in normalized["createSurface"]["components"]
+    }
+
+    assert nodes["root"]["children"] == ["navbar", "hero", "categories", "footer"]
+    assert A2UIValidator.validate_message(normalized) == (True, None)
+
+
 def test_design_memory_stores_lessons_not_low_quality_surfaces():
     store = DesignMemoryStore(limit=2)
     store.add(DesignMemory("commerce", "editorial feature", "clear focal point", 6.9))
@@ -134,7 +215,12 @@ def test_trimmed_context_keeps_ids_not_dom():
 
 
 def test_registry_defaults_to_deterministic_without_keys(monkeypatch):
-    for var in ("OPENROUTER_API_KEY", "LLM_PROVIDER"):
+    for var in (
+        "OPENROUTER_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENAI_API_KEY",
+        "LLM_PROVIDER",
+    ):
         monkeypatch.delenv(var, raising=False)
     adapter = get_adapter()
     assert adapter.name == "deterministic"
@@ -142,11 +228,125 @@ def test_registry_defaults_to_deterministic_without_keys(monkeypatch):
 
 
 def test_registry_selects_openrouter_when_key_present(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
     monkeypatch.setenv("LLM_PROVIDER", "auto")
     adapter = get_adapter()
     assert isinstance(adapter, OpenRouterAdapter)
     assert adapter.name == "openrouter"
+
+
+def test_registry_auto_selects_gemini_when_only_gemini_key_is_configured(monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setenv("LLM_PROVIDER", "auto")
+
+    assert isinstance(get_adapter(), GeminiAdapter)
+
+
+def test_explicit_unconfigured_provider_does_not_silently_switch_to_offline(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+
+    adapter = get_adapter()
+
+    assert isinstance(adapter, GeminiAdapter)
+    assert asyncio.run(adapter.available()) is False
+
+
+@pytest.mark.parametrize(
+    ("provider", "key_name", "adapter_type"),
+    [
+        ("gemini", "GEMINI_API_KEY", GeminiAdapter),
+        ("openai", "OPENAI_API_KEY", OpenAIAdapter),
+        ("chatgpt", "OPENAI_API_KEY", OpenAIAdapter),
+    ],
+)
+def test_registry_selects_explicit_provider(provider, key_name, adapter_type, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", provider)
+    monkeypatch.setenv(key_name, "test-key")
+
+    adapter = get_adapter()
+
+    assert isinstance(adapter, adapter_type)
+    assert adapter.name in {"gemini", "openai"}
+
+
+@pytest.mark.parametrize(
+    ("adapter_type", "key_name", "base_url", "model_name"),
+    [
+        (
+            GeminiAdapter,
+            "GEMINI_API_KEY",
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "gemini-3.5-flash-lite",
+        ),
+        (
+            OpenAIAdapter,
+            "OPENAI_API_KEY",
+            "https://api.openai.com/v1/chat/completions",
+            "gpt-4.1-mini",
+        ),
+    ],
+)
+def test_native_provider_uses_compatible_endpoint_and_auth(
+    adapter_type,
+    key_name,
+    base_url,
+    model_name,
+    monkeypatch,
+):
+    class FakeResponse:
+        status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def aread(self):
+            return b""
+
+        async def aiter_lines(self):
+            content = json.dumps({"answer": "Ready"})
+            yield f'data: {json.dumps({"choices": [{"delta": {"content": content}}]})}'
+            yield "data: [DONE]"
+
+    class FakeAsyncClient:
+        requests = []
+
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        def stream(self, method, url, **kwargs):
+            self.requests.append((method, url, kwargs))
+            return FakeResponse()
+
+    monkeypatch.setenv(key_name, "test-provider-key")
+    monkeypatch.setattr(
+        "backend.app.agent.model_adapters.openrouter_adapter.httpx.AsyncClient",
+        FakeAsyncClient,
+    )
+
+    result = asyncio.run(adapter_type().handle("Hello"))
+
+    assert result.ok
+    assert result.text == "Ready"
+    method, url, request = FakeAsyncClient.requests[0]
+    assert method == "POST"
+    assert url == base_url
+    assert request["json"]["model"] == model_name
+    assert request["headers"]["Authorization"] == "Bearer test-provider-key"
+    assert "HTTP-Referer" not in request["headers"]
 
 
 def test_openrouter_adapter_unavailable_without_key(monkeypatch):
@@ -259,6 +459,8 @@ def test_openrouter_edit_uses_update_components_only_contract(monkeypatch):
 
         def stream(self, *args, **kwargs):
             self.requests.append(kwargs["json"])
+            if len(self.requests) == 1:
+                return FakeResearchDecisionResponse()
             return FakeResponse()
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
@@ -279,8 +481,8 @@ def test_openrouter_edit_uses_update_components_only_contract(monkeypatch):
         },
     }
 
-    result = asyncio.run(OpenRouterAdapter().handle(prompt, context))
-    request = FakeAsyncClient.requests[0]
+    result = asyncio.run(OpenRouterAdapter(astryx_provider=FakeAstryxProvider()).handle(prompt, context))
+    request = FakeAsyncClient.requests[1]
     system_prompt = request["messages"][0]["content"]
     user_prompt = request["messages"][1]["content"]
 
@@ -517,21 +719,23 @@ def test_root_only_surface_triggers_corrective_retry_not_template(monkeypatch):
 
         def stream(self, method, url, headers, json):
             self.requests.append(json)
+            if len(self.requests) == 1:
+                return FakeResearchDecisionResponse()
             return FakeResponse()
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
     monkeypatch.setattr("backend.app.agent.model_adapters.openrouter_adapter.httpx.AsyncClient", FakeAsyncClient)
 
-    result = asyncio.run(OpenRouterAdapter().handle("Tạo cửa hàng công nghệ"))
+    result = asyncio.run(OpenRouterAdapter(astryx_provider=FakeAstryxProvider()).handle("Tạo cửa hàng công nghệ"))
 
     # No template injection: the adapter triggers bounded corrective retries on error
     # and reports the failure if all attempts still have no visible content.
     assert result.ok is False
     assert "no visible content" in result.error
     assert adapter_mod._MAX_ATTEMPTS >= 2
-    assert len(FakeAsyncClient.requests) == adapter_mod._MAX_ATTEMPTS
+    assert len(FakeAsyncClient.requests) == adapter_mod._MAX_ATTEMPTS + 1
     assert len(FakeAsyncClient.requests[0]["messages"]) == 2
-    assert "no visible content" in FakeAsyncClient.requests[1]["messages"][-1]["content"]
+    assert "no visible content" in FakeAsyncClient.requests[2]["messages"][-1]["content"]
 
 
 @pytest.mark.skip(reason="Single-turn agent intentionally does not perform host-side semantic repair")
@@ -616,6 +820,7 @@ def test_missing_explicit_charts_get_one_bounded_repair_pass(monkeypatch):
         {"cols": {"base": 1, "sm": 2, "lg": 4}, "gap": "md"},
         {"paddingX": "lg", "maxWidth": "xl"},
         {"variant": "elevated"},
+        {"size": "5xl"},
     ],
 )
 def test_a2ui_validator_accepts_design_contract_props(props):
@@ -624,6 +829,8 @@ def test_a2ui_validator_accepts_design_contract_props(props):
         component = "Container"
     elif "variant" in props:
         component = "Card"
+    elif "size" in props:
+        component = "Text"
     message = {
         "version": "1.0",
         "createSurface": {
@@ -640,9 +847,12 @@ def test_a2ui_validator_accepts_design_contract_props(props):
     [
         ("Grid", {"cols": {"base": 1, "tablet": 3}}, "unsupported breakpoints"),
         ("Grid", {"cols": {"base": 5}}, "integers from 1 to 4"),
-        ("Card", {"variant": "glass"}, "variant is not supported"),
-        ("Image", {"fit": "stretch"}, "fit is not supported"),
-        ("Container", {"paddingX": "xl"}, "paddingX is not supported"),
+        ("Grid", {"gap": "xl"}, "Grid.props.gap='xl' is not supported; allowed values: sm, md, lg"),
+        ("Card", {"variant": "glass"}, "Card.props.variant='glass' is not supported; allowed values: default, soft, outline, elevated"),
+        ("Image", {"fit": "stretch"}, "Image.props.fit='stretch' is not supported; allowed values: cover, contain"),
+        ("Text", {"size": "7xl"}, "Text.props.size='7xl' is not supported; allowed values: xs, sm, base, lg, xl, 2xl, 3xl, 4xl, 5xl, 6xl"),
+        ("Button", {"size": "xl"}, "Button.props.size='xl' is not supported; allowed values: sm, md, lg"),
+        ("Container", {"paddingX": "xl"}, "Container.props.paddingX='xl' is not supported; allowed values: none, sm, md, lg"),
         ("Container", {"maxWidth": "xl", "className": "max-w-6xl py-8"}, "maxWidth with max-w-*"),
         ("Container", {"paddingX": "lg", "className": "px-8 py-8"}, "paddingX with px-*"),
         ("Text", {"className": "px-2.5"}, "4px-based"),
@@ -769,6 +979,8 @@ def test_openrouter_stream_emits_surface_before_completion(monkeypatch):
 
         def stream(self, method, url, headers, json):
             self.requests.append(json)
+            if len(self.requests) == 1:
+                return FakeResearchDecisionResponse()
             return FakeResponse()
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
@@ -781,15 +993,16 @@ def test_openrouter_stream_emits_surface_before_completion(monkeypatch):
     async def report(event):
         progress.append(event)
 
-    result = asyncio.run(OpenRouterAdapter().handle(
+    result = asyncio.run(OpenRouterAdapter(astryx_provider=FakeAstryxProvider()).handle(
         "Tạo website",
         progress_callback=report,
     ))
 
     assert result.ok
-    assert FakeAsyncClient.requests[0]["stream"] is True
-    assert progress[0]["type"] == "a2ui"
-    initial = progress[0]["payload"]["createSurface"]
+    assert FakeAsyncClient.requests[1]["stream"] is True
+    initial_event = next(event for event in progress if event["type"] == "a2ui")
+    assert initial_event["type"] == "a2ui"
+    initial = initial_event["payload"]["createSurface"]
     initial_components = {node["id"]: node for node in initial["components"]}
     assert initial_components["root"]["children"] == ["hero", "content"]
     assert initial_components["hero"]["component"] == "Container"
@@ -1140,6 +1353,166 @@ def test_validator_blocks_over_quota_components():
     valid, err = A2UIValidator.validate_message(msg)
     assert valid is False
     assert "Resource quota" in err
+    assert isinstance(err, ValidationIssue)
+    assert err.code == "component_quota"
+    assert err.count == MAX_COMPONENTS_PER_SURFACE + 1
+    assert err.limit == MAX_COMPONENTS_PER_SURFACE
+
+
+def test_quota_repair_message_uses_structured_issue_metadata():
+    issue = ValidationIssue(
+        "Resource quota exceeded: max 200 components per surface",
+        code="component_quota",
+        count=251,
+        limit=200,
+    )
+    messages = _build_repair_messages(
+        f"A2UI validation failed: {issue}",
+        '{"version":"1.0","createSurface":{"components":[]}}',
+        issue=issue,
+    )
+    instruction = messages[-1]["content"]
+    assert "251 components" in instruction
+    assert "at most 200" in instruction
+    assert "dataModel" in instruction
+    assert "root-only" in instruction
+
+
+def test_validation_repair_preserves_full_a2ui_and_actionable_enum_error():
+    original = json.dumps({
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "portfolio",
+            "components": [
+                {"id": "root", "component": "Container", "children": ["portfolio-grid"]},
+                {
+                    "id": "portfolio-grid",
+                    "component": "Grid",
+                    "props": {"gap": "xl", "className": "py-12"},
+                    "children": ["card-1"],
+                },
+                {"id": "card-1", "component": "Card", "props": {"title": "A" * 7000}},
+            ],
+        },
+    }, ensure_ascii=False)
+    error = (
+        "A2UI validation failed: Component 'portfolio-grid' Grid.props.gap='xl' "
+        "is not supported; allowed values: sm, md, lg"
+    )
+    messages = _build_repair_messages(
+        error,
+        original[:6000],
+        previous_output=original,
+    )
+
+    assert messages[0]["content"] == original
+    instruction = messages[1]["content"]
+    assert error in instruction
+    assert "fix ONLY this error" in instruction
+    assert "preserving all valid ids" in instruction
+
+
+def test_agent_validation_retry_receives_complete_a2ui_and_enum_values(monkeypatch):
+    invalid_message = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "portfolio",
+            "components": [
+                {"id": "root", "component": "Container", "children": ["portfolio-grid"]},
+                {
+                    "id": "portfolio-grid",
+                    "component": "Grid",
+                    "props": {"gap": "xl"},
+                    "children": ["card-1"],
+                },
+                {"id": "card-1", "component": "Card", "props": {"title": "A" * 7000}},
+            ],
+        },
+    }
+    valid_message = json.loads(json.dumps(invalid_message))
+    valid_message["createSurface"]["components"][1]["props"]["gap"] = "md"
+    original_json = json.dumps(invalid_message, ensure_ascii=False)
+
+    class FakeStreamResponse:
+        status_code = 200
+
+        def __init__(self, chunks):
+            self.chunks = chunks
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def aread(self):
+            return b""
+
+        async def aiter_lines(self):
+            for chunk in self.chunks:
+                yield f"data: {json.dumps(chunk, ensure_ascii=False)}"
+            yield "data: [DONE]"
+
+    decision_tool_chunk = {
+        "choices": [{
+            "delta": {
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "decision-1",
+                    "type": "function",
+                    "function": {
+                        "name": "buildui_research_decision",
+                        "arguments": json.dumps({
+                            "required": False,
+                            "reason": "No external design research is needed.",
+                        }),
+                    },
+                }],
+            },
+        }],
+    }
+
+    class FakeAsyncClient:
+        requests = []
+        responses = [
+            [decision_tool_chunk],
+            [{"choices": [{"delta": {"content": json.dumps(invalid_message, ensure_ascii=False)}}]}],
+            [{"choices": [{"delta": {"content": json.dumps(valid_message, ensure_ascii=False)}}]}],
+        ]
+
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        def stream(self, _method, _url, **kwargs):
+            self.requests.append(kwargs["json"])
+            return FakeStreamResponse(self.responses.pop(0))
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
+    monkeypatch.setattr(
+        "backend.app.agent.model_adapters.openrouter_adapter.httpx.AsyncClient",
+        FakeAsyncClient,
+    )
+    result = asyncio.run(OpenRouterAdapter().handle("Create a portfolio page"))
+
+    assert result.ok
+    assert result.a2ui is not None
+    repair_messages = FakeAsyncClient.requests[2]["messages"]
+    assert any(
+        item.get("role") == "assistant" and item.get("content") == original_json
+        for item in repair_messages
+    )
+    repair_instruction = next(
+        item["content"] for item in reversed(repair_messages)
+        if item.get("role") == "user" and "fix ONLY this error" in item.get("content", "")
+    )
+    assert "Grid.props.gap='xl'" in repair_instruction
+    assert "allowed values: sm, md, lg" in repair_instruction
 
 
 @pytest.mark.skip(reason="Offline provider no longer invents semantic A2UI surfaces")
@@ -1396,6 +1769,8 @@ def test_openrouter_happy_path_runs_once_without_loop(monkeypatch):
         async def __aexit__(self, *args): return None
         def stream(self, method, url, headers, json):
             self.requests.append(json)
+            if len(self.requests) == 1:
+                return FakeResearchDecisionResponse()
             return FakeResponse()
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
@@ -1404,9 +1779,11 @@ def test_openrouter_happy_path_runs_once_without_loop(monkeypatch):
         FakeAsyncClient,
     )
 
-    result = asyncio.run(OpenRouterAdapter().handle("Tạo table sau #pricing", {"surface_id": "page-main"}))
+    result = asyncio.run(OpenRouterAdapter(astryx_provider=FakeAstryxProvider()).handle(
+        "Tạo table sau #pricing", {"surface_id": "page-main"},
+    ))
     assert result.ok
-    assert len(FakeAsyncClient.requests) == 1
+    assert len(FakeAsyncClient.requests) == 2
 
 
 def test_openrouter_repairs_only_when_validation_error_occurs(monkeypatch):
@@ -1458,7 +1835,9 @@ def test_openrouter_repairs_only_when_validation_error_occurs(monkeypatch):
         async def __aexit__(self, *args): return None
         def stream(self, method, url, headers, json):
             self.requests.append(json)
-            return FakeResponse(outputs[len(self.requests) - 1])
+            if len(self.requests) == 1:
+                return FakeResearchDecisionResponse()
+            return FakeResponse(outputs[len(self.requests) - 2])
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
     monkeypatch.setattr(
@@ -1468,15 +1847,20 @@ def test_openrouter_repairs_only_when_validation_error_occurs(monkeypatch):
     events = []
     async def progress(ev): events.append(ev)
 
-    result = asyncio.run(OpenRouterAdapter().handle(
+    result = asyncio.run(OpenRouterAdapter(astryx_provider=FakeAstryxProvider()).handle(
         "tạo table sau #pricing có 3 cột gồm tên,giá tiền,nội dung",
         {"surface_id": "page-main"},
         progress_callback=progress,
     ))
     assert result.ok
-    assert len(FakeAsyncClient.requests) == 2
-    assert "columns must contain key/title objects" in FakeAsyncClient.requests[1]["messages"][-1]["content"]
+    assert len(FakeAsyncClient.requests) == 3
+    assert "columns must contain key/title objects" in FakeAsyncClient.requests[2]["messages"][-1]["content"]
     assert any(e["type"] == "console" and "tự sửa" in e["payload"]["message"] for e in events)
+    repair_event = next(
+        event for event in events
+        if event["type"] == "console" and "tự sửa" in event["payload"]["message"]
+    )
+    assert "model_output" in repair_event["payload"]["data"]
     assert A2UIValidator.validate_message(result.a2ui) == (True, None)
 
 
@@ -1486,6 +1870,9 @@ def test_one_turn_prompt_includes_scope_boundary_and_strict_contracts():
     assert system_prompt.startswith("=== ROLE & SCOPE BOUNDARY")
     assert "DataTable.props.columns" in system_prompt
     assert '"key"' in system_prompt and '"title"' in system_prompt
+    assert "footer must always be the final top-level section" in system_prompt
+    assert "never leave default dark text on a dark" in system_prompt
+    assert "background" in system_prompt
     assert "ROLE & SCOPE BOUNDARY" in user_prompt
 
 

@@ -103,7 +103,7 @@ def _generate_storefront(prompt: str) -> Dict[str, Any]:
         {"id": "nav-promotion", "component": "Button", "props": {"label": "Ưu đãi", "variant": "ghost", "size": "sm", "action": "scroll_to", "actionPayload": {"targetId": "promotion"}}},
         {"id": "nav-reviews", "component": "Button", "props": {"label": "Đánh giá", "variant": "ghost", "size": "sm", "action": "scroll_to", "actionPayload": {"targetId": "reviews"}}},
         {"id": "search-input", "component": "Input", "props": {"placeholder": "Tìm laptop, điện thoại...", "dataPath": "searchQuery"}},
-        {"id": "cart-button", "component": "Button", "props": {"label": "Giỏ hàng", "dataPath": "cartCount", "showValue": True, "variant": "primary", "size": "sm", "action": "submit_form", "actionPayload": {"formId": "cart"}}},
+        {"id": "cart-button", "component": "Button", "props": {"label": "Giỏ hàng", "variant": "primary", "size": "sm", "action": "submit_form", "actionPayload": {"formId": "cart"}}},
         {"id": "hero", "component": "Container", "props": {"maxWidth": "full", "paddingX": "lg", "className": "bg-zinc-950 py-20"}, "children": ["hero-kicker", "hero-title", "hero-description", "hero-cta"]},
         {"id": "hero-kicker", "component": "Badge", "props": {"label": "CÔNG NGHỆ TUYỂN CHỌN", "variant": "success"}},
         {"id": "hero-title", "component": "Heading", "props": {"level": 1, "text": "Thiết bị tốt hơn cho nhịp sống hiện đại", "tone": "inverse"}},

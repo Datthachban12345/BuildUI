@@ -211,6 +211,11 @@ export const AstryxText: React.FC<AstryxComponentProps> = ({ node }) => {
     base: 'text-sm md:text-base',
     lg: 'text-lg',
     xl: 'text-xl',
+    '2xl': 'text-2xl',
+    '3xl': 'text-3xl',
+    '4xl': 'text-4xl',
+    '5xl': 'text-5xl',
+    '6xl': 'text-6xl',
   };
   const toneStyles: Record<string, string> = {
     default: 'text-zinc-700',
@@ -290,16 +295,20 @@ export const AstryxCard: React.FC<AstryxComponentProps> = ({ node, children }) =
   const variant = node.props?.variant || 'default';
   return (
     <div
-      className={componentClasses(node, variants[variant] || variants.default)}
+      className={componentClasses(node, 'h-full flex flex-col', variants[variant] || variants.default)}
       data-a2ui-id={node.id}
     >
       {node.props?.title && (
-        <h3 className="mb-2 text-lg font-semibold tracking-tight text-zinc-900">{node.props.title}</h3>
+        <h3 className="mb-2 line-clamp-2 text-lg font-semibold tracking-tight text-zinc-900">{node.props.title}</h3>
       )}
       {node.props?.description && (
-        <p className="mb-4 text-sm font-normal leading-relaxed text-zinc-600">{node.props.description}</p>
+        <p className="mb-4 line-clamp-3 text-sm font-normal leading-relaxed text-zinc-600">{node.props.description}</p>
       )}
-      {children}
+      {children && (
+        <div className="mt-auto flex min-h-12 w-full flex-col justify-end">
+          {children}
+        </div>
+      )}
     </div>
   );
 };

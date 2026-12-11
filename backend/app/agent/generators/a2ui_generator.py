@@ -36,6 +36,7 @@ class A2UIGenerator:
                 a2ui=None,
                 provider=result.provider,
                 ok=True,
+                research=result.research,
             )
 
         # --- Sanitize + Validate LLM output ---
@@ -54,12 +55,13 @@ class A2UIGenerator:
             return result
 
         return LLMResult(
-            text="Model không trả về một phản hồi A2UI hợp lệ. Canvas được giữ nguyên; hãy thử lại khi provider khả dụng.",
+            text="Model chưa tạo được phản hồi A2UI hợp lệ sau các lần tự sửa. Canvas được giữ nguyên; hãy thử lại hoặc điều chỉnh yêu cầu.",
             a2ui=None,
             provider=result.provider,
             ok=False,
             error=result.error or "Provider returned an unusable result",
             fallback_reason=result.error or "Provider returned an unusable result",
+            research=result.research,
         )
 
     @classmethod
