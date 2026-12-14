@@ -400,7 +400,7 @@ def _generate_generic_site(prompt: str) -> Dict[str, Any]:
         {"id": "hero-cta", "component": "Button", "props": {"label": "Khám phá ngay", "variant": "primary", "size": "lg"}},
         {"id": "main-content", "component": "Container", "props": {"maxWidth": "xl", "paddingX": "lg", "className": "py-16"}, "children": ["main-title", "feature-grid"]},
         {"id": "main-title", "component": "Heading", "props": {"level": 2, "text": "Điểm nổi bật"}},
-        {"id": "feature-grid", "component": "Grid", "props": {"cols": 3, "gap": "lg"}, "children": ["feature-1", "feature-2", "feature-3"]},
+        {"id": "feature-grid", "component": "Grid", "props": {"cols": {"base": 1, "sm": 2, "lg": 3}, "gap": "lg"}, "children": ["feature-1", "feature-2", "feature-3"]},
         {"id": "feature-1", "component": "Card", "props": {"title": f"Dành riêng cho {subject}", "description": "Giải pháp phù hợp với nhu cầu thực tế của bạn."}},
         {"id": "feature-2", "component": "Card", "props": {"title": "Chất lượng đáng tin cậy", "description": "Chú trọng trải nghiệm nhất quán trong từng chi tiết."}},
         {"id": "feature-3", "component": "Card", "props": {"title": "Đồng hành lâu dài", "description": "Đội ngũ sẵn sàng hỗ trợ bạn khi cần."}},

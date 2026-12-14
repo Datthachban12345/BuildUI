@@ -163,6 +163,24 @@ Never use arbitrary spacing values.
   corresponding named prop is present. Use `className` for vertical section
   rhythm, backgrounds, borders, alignment, and child spacing.
 
+=== OPTIONAL PURE CSS ===
+- A createSurface may include a `styles` string containing pure CSS. Use it
+  when the visual design needs capabilities that are awkward in className;
+  omit it when catalog props and existing classes are sufficient.
+- Select elements through their A2UI ids, e.g.
+  `[data-a2ui-id="hero-title"] { font-family: Georgia, serif; }`.
+  The renderer scopes this stylesheet to the current canvas.
+- Use standard CSS properties, responsive `@media`, and pseudo-classes such as
+  `:hover` and `:focus-visible`. This supports typography, palette, display,
+  positioning, decoration (including line-through), and richer composition.
+- Do not use global resets, `@import`, `@font-face`, `url()`, or resource-loading
+  CSS functions. Remote assets and executable code are not permitted.
+- For an edit, include `updateComponents.styles` only when changing styles; it
+  replaces the existing stylesheet, so preserve existing rules from canvas
+  context when adding a design change. Omit the field to leave styles unchanged.
+- Keep CSS concise and avoid duplicating a rule already expressed by a
+  component's semantic props.
+
 === BUILDUI RENDERER CATALOG (the only renderable components and allowed props) ===
 {{ASTRYX_CATALOG}}
 
@@ -201,8 +219,33 @@ Never use arbitrary spacing values.
 - Give sections distinct spacing by role: navbar py-4/py-6, hero py-20/py-24,
   main content py-16, pricing py-16/py-20, footer py-12/py-16. Do not copy
   one identical spacing/max-width className onto every section.
-- For responsive grids, prefer an explicit cols map, e.g.
-  {"base":1,"sm":2,"lg":3}; breakpoints supported are base, sm, md, lg.
+- Responsive behavior is an agent responsibility, not a renderer guess. For every
+  Grid with 2 or more children, explicitly declare a mobile-first `cols` map:
+  `{"base":1,"sm":2,"md":2,"lg":4}` (choose the actual counts for the content).
+  `base` is the real mobile layout, `sm`/`md`/`lg` are progressive surface
+  widths. Counts must not decrease at later breakpoints. Never emit scalar
+  `cols: 2`, `cols: 3`, or `cols: 4` for a responsive page; scalar cols are only
+  valid when the same column count is intentional at every supported width.
+- Choose columns from content and available width, not a fixed mobile maximum.
+  Validation estimates the minimum readable width of each Grid child using its
+  component types (such as Image, Text, Button, Chart, DataTable), amount of
+  visible information, and Card padding; it also considers the nearest
+  Container's maxWidth/padding and the Grid gap. For each breakpoint, ensure
+  `(container width - (columns - 1) * gap) / columns` meets the estimated
+  minimum child width. A simple category tile can use 2 mobile columns when
+  that calculation fits; an image + name + description card may need 1. Four
+  detailed product cards can fit on a wide desktop container. If the validator
+  reports a fit issue, reduce columns or simplify the card content rather than
+  trying to bypass the check. The renderer repeats this calculation against the
+  actual Grid width as a fallback for older payloads.
+- Use the same explicit responsive reasoning for Row composition: if children
+  cannot remain readable side by side on a narrow surface, choose a Column or
+  structure the Row so its children have a clear mobile arrangement. Do not rely
+  on CSS to infer design intent.
+- Before returning JSON, inspect every Grid and answer: how many columns are
+  readable at `base` (phone), `sm` (small tablet), `md` (tablet), and `lg`
+  (desktop)? Estimate the available cell width after container padding and gap,
+  then encode counts that fit the content in `props.cols`.
 - Choose Card variants intentionally to create visual rhythm; do not make
   every card visually identical when sections have different roles.
 - Use scale/tone/align on Heading and size/weight/tone/align on Text to create
@@ -256,7 +299,8 @@ Never use arbitrary spacing values.
 
 === ENVELOPE ===
 { "version": "1.0", "createSurface": { "surfaceId", "catalogId", "title",
-  "components": [ ...flat list, all nodes... ], "dataModel": { ... } } }
+  "components": [ ...flat list, all nodes... ], "dataModel": { ... },
+  "styles"?: "optional scoped CSS" } }
 """
 
 
@@ -299,7 +343,8 @@ class AppleDesignerPrompt:
             "For a new page return exactly one A2UI createSurface envelope. For an edit return exactly "
             "one updateComponents envelope (update the parent's children when inserting new nodes, and "
             "for a new DataTable include columns as [{\"key\":\"...\",\"title\":\"...\"}] objects and "
-            "inline props.data records). For a theme/data change return exactly one updateDataModel "
+            "inline props.data records; include updateComponents.styles only to replace the stylesheet). "
+            "For a theme/data change return exactly one updateDataModel "
             "envelope. For a UI question, clarification, or off-topic refusal return JSON with one "
             "string field named answer and no A2UI action. If an edit/theme request has no existing "
             "surface, return an answer asking the user to create or open one. Preserve every requested "
@@ -339,7 +384,17 @@ class AppleDesignerPrompt:
     def generation_user_prompt(prompt: str) -> str:
         return (
             "Create a distinctive, production-quality website from the user's "
-            "brief below. Before emitting JSON, internally turn it into a short "
+            "brief below. Judge the design against this visual rubric before emitting JSON:\n"
+            "- Hierarchy: one clear primary message, a consistent heading sequence, and one dominant focal point.\n"
+            "- Rhythm: deliberate section spacing, not repeated template padding; dense sections may be tighter, editorial sections must breathe.\n"
+            "- Alignment: every major block has a clear grid relationship; avoid accidental offsets and mismatched baselines.\n"
+            "- Balance: distribute text, media, whitespace and controls so the page is composed, not a stack of equally heavy cards.\n"
+            "- Contrast: keep essential text readable, preserve 4.5:1 contrast for normal text and 3:1 for large text, and avoid low-contrast decorative text.\n"
+            "- Density: match content volume to the purpose; remove repetitive filler rather than compressing unreadable text.\n"
+            "- Distinctiveness: choose domain-specific art direction, proportions, content, and visual motifs instead of a generic SaaS/newsroom template.\n"
+            "- Responsiveness: design for 390px, 768px and desktop; important content and controls must reflow instead of shrinking blindly.\n"
+            "Self-critique the composition against those dimensions before emitting JSON. Do not print the critique. "
+            "Before emitting JSON, internally turn it into a short "
             "design brief covering audience, purpose, domain-specific art "
             "direction, page hierarchy, section roles, and visual media. Do not "
             "print that analysis; use it to make the actual composition specific "
@@ -366,6 +421,9 @@ class AppleDesignerPrompt:
             "when inserting new content. Never return createSurface for an edit. "
             "For a new DataTable in this delta, include its inline props.data "
             "records and columns so the change is self-contained.\n"
+            "Treat supplied visual_quality findings as observed render evidence, not as an instruction "
+            "to optimize a score blindly. Fix the concrete issue, while preserving hierarchy, readable "
+            "contrast, intentional spacing, alignment and responsive reflow.\n"
             f"Current trimmed context (ids, shallow props, and child links): {context_json}\n"
             f"Edit request: {prompt}"
         )

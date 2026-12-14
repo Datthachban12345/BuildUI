@@ -1,6 +1,8 @@
 import React from 'react';
 import { SurfaceState, ComponentId, A2UIComponentNode } from '../protocol/a2ui-types';
 import { ASTRYX_REGISTRY, AstryxFallbackComponent } from '../../catalog/adapters/astryx-adapter-view';
+import { scopeSurfaceCss, surfaceScopeToken } from './scope-surface-css';
+import { estimateGridMinimumWidths } from './responsive-grid-layout';
 
 interface A2UIRendererProps {
   surface: SurfaceState;
@@ -45,6 +47,9 @@ export const A2UIRendererView: React.FC<A2UIRendererProps> = ({
       sectionIds.has(node.id) &&
       node.component === 'Container' &&
       (node.children === undefined || node.children.length === 0);
+    const gridMinimumWidths = node.component === 'Grid'
+      ? estimateGridMinimumWidths(node, surface.components)
+      : undefined;
 
     let content: React.ReactNode;
     if (!ComponentImpl) {
@@ -73,6 +78,7 @@ export const A2UIRendererView: React.FC<A2UIRendererProps> = ({
           dataModel={surface.dataModel}
           onAction={onAction}
           onUpdateDataModel={onUpdateDataModel}
+          gridMinimumWidths={gridMinimumWidths}
         >
           {childElements}
         </ComponentImpl>
@@ -87,6 +93,7 @@ export const A2UIRendererView: React.FC<A2UIRendererProps> = ({
           onSelectComponent(node.id);
         }}
         data-a2ui-wrapper={node.id}
+        data-a2ui-node-component={node.component}
         className={`relative min-w-0 transition-all duration-150 ${
           isSelected
             ? 'ring-2 ring-zinc-950 ring-offset-2 ring-offset-white'
@@ -111,8 +118,18 @@ export const A2UIRendererView: React.FC<A2UIRendererProps> = ({
     );
   }
 
+  const surfaceScope = surfaceScopeToken(surface.surfaceId);
+  const scopedStyles = surface.styles
+    ? scopeSurfaceCss(surface.styles, surfaceScope)
+    : '';
+
   return (
-    <div className="w-full h-full" onClick={() => onSelectComponent(null)}>
+    <div
+      className="w-full h-full"
+      data-a2ui-surface-scope={surfaceScope}
+      onClick={() => onSelectComponent(null)}
+    >
+      {scopedStyles && <style>{scopedStyles}</style>}
       {renderNode(surface.rootId)}
     </div>
   );

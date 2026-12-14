@@ -17,6 +17,17 @@ export interface MetricsPayload {
   estimated_tokens?: number;
 }
 
+export interface VisualQualityPayload {
+  overall: number;
+  categories: Array<{
+    name: string;
+    score: number;
+    finding: string;
+  }>;
+  viewport: 'desktop' | 'tablet' | 'mobile';
+  measuredAt: number;
+}
+
 export interface ConsoleEventPayload {
   level: 'info' | 'success' | 'warning' | 'error';
   message: string;
@@ -37,7 +48,8 @@ export type StreamChunk = StreamEvent | LegacyStreamChunk;
 export async function sendPromptToAgent(
   prompt: string,
   currentSurface: SurfaceState | null,
-  onChunk: (chunk: StreamChunk) => void
+  onChunk: (chunk: StreamChunk) => void,
+  visualQuality?: VisualQualityPayload
 ): Promise<void> {
   const response = await fetch(`${API_BASE}/api/agent/chat`, {
     method: 'POST',
@@ -48,9 +60,11 @@ export async function sendPromptToAgent(
       current_surface_summary: currentSurface
         ? {
             title: currentSurface.title,
+            styles: currentSurface.styles,
             component_count: Object.keys(currentSurface.components).length,
             component_ids: Object.keys(currentSurface.components),
             component_props: Object.fromEntries(Object.entries(currentSurface.components).map(([id, node]) => [id, { component: node.component, props: node.props || {}, children: node.children || [] }])),
+            visual_quality: visualQuality,
           }
         : null,
     }),

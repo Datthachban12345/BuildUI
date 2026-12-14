@@ -39,6 +39,7 @@ def catalog_prompt() -> str:
                 enum_contracts.append(
                     f"- {component_name}.props.{prop_name}: {' | '.join(values)}"
                 )
+    responsive = DESIGN_CONSTRAINTS.get("responsive", {})
     constraints = (
         "=== SHARED DESIGN CONSTRAINTS ===\n"
         f"- Model-facing styling: {DESIGN_CONSTRAINTS['styling']['modelFacing']}.\n"
@@ -53,6 +54,23 @@ def catalog_prompt() -> str:
         "the system prompt's utility whitelist. Spacing values and structural conflicts are validated. "
         "A className utility value does not make that value valid for a semantic prop enum. "
         "Never emit style, CSS declarations, or arbitrary styling fields.\n"
+        + (
+            "=== RESPONSIVE OWNERSHIP (the agent decides, the renderer executes) ===\n"
+            f"- {responsive.get('description', '')}\n"
+            f"- Breakpoints are {', '.join(DESIGN_CONSTRAINTS['breakpoints'])}; '{responsive.get('baseBreakpoint', 'base')}' "
+            "is the mobile layout and every later breakpoint may only increase the column count.\n"
+            "- Grid validation estimates the minimum width of each direct child from its component types, visible text/actions, "
+            "and Card padding, then checks (container width - gaps) / columns at each supported size.\n"
+            "- Simple category tiles can use 2 columns on mobile when each cell still meets its estimated minimum width; "
+            "image + description + actions generally need a single mobile column. Detailed product cards can use 4 columns "
+            "on a wide desktop container when the measured cell width fits.\n"
+            f"- A {responsive.get('component', 'Grid')} with {responsive.get('requireMapWhenChildren', 2)} or more children "
+            f"MUST use a {responsive.get('prop', 'cols')} map; a scalar column count is rejected by validation.\n"
+            "- The renderer applies a content-width cap at the actual rendered Grid width, so older payloads also reflow "
+            "when the configured count cannot fit their content.\n"
+            if responsive
+            else ""
+        )
     )
     contracts: List[str] = [
         constraints,

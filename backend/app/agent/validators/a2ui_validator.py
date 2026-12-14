@@ -3,6 +3,8 @@ import math
 from typing import Dict, Any, List, Tuple, Optional
 
 from ..catalog import COMPONENTS, DESIGN_CONSTRAINTS, COMPONENT_CONSTRAINTS
+from .responsive_layout import validate_grid_content_fit
+from .surface_css import validate_surface_css
 
 ASTRYX_ALLOWED_COMPONENTS = frozenset(COMPONENTS)
 
@@ -189,17 +191,40 @@ def _validate_component_props(component: Dict[str, Any]) -> Optional[str]:
                 return _enum_error(component_id, component_type, prop_name, props[prop_name])
     elif component_type == "Grid":
         cols = props.get("cols")
-        if cols is not None:
-            if isinstance(cols, dict):
-                if not cols or set(cols) - {"base", "sm", "md", "lg"}:
-                    return f"Component '{component_id}' cols has unsupported breakpoints"
-                if any(
-                    isinstance(value, bool) or not isinstance(value, int) or value not in range(1, 5)
-                    for value in cols.values()
-                ):
-                    return f"Component '{component_id}' responsive cols values must be integers from 1 to 4"
-            elif isinstance(cols, bool) or not isinstance(cols, int) or cols not in range(1, 5):
-                return f"Component '{component_id}' cols must be an integer from 1 to 4 or a responsive map"
+        children = component.get("children")
+        child_count = len(children) if isinstance(children, list) else 0
+        if cols is None:
+            if child_count >= 2:
+                return (
+                    f"Component '{component_id}' Grid.props.cols must be a mobile-first responsive map "
+                    "when the Grid has 2 or more children; declare base/sm/md/lg intent explicitly"
+                )
+        elif isinstance(cols, dict):
+            if not cols or set(cols) - {"base", "sm", "md", "lg"}:
+                return f"Component '{component_id}' cols has unsupported breakpoints"
+            if "base" not in cols:
+                return f"Component '{component_id}' responsive cols must declare the mobile 'base' value"
+            if any(
+                isinstance(value, bool) or not isinstance(value, int) or value not in range(1, 5)
+                for value in cols.values()
+            ):
+                return f"Component '{component_id}' responsive cols values must be integers from 1 to 4"
+            effective_cols = 1
+            for breakpoint in ("base", "sm", "md", "lg"):
+                if breakpoint in cols:
+                    if breakpoint != "base" and cols[breakpoint] < effective_cols:
+                        return (
+                            f"Component '{component_id}' responsive cols must not decrease "
+                            f"at breakpoint '{breakpoint}'"
+                        )
+                    effective_cols = cols[breakpoint]
+        elif isinstance(cols, bool) or not isinstance(cols, int) or cols not in range(1, 5):
+            return f"Component '{component_id}' cols must be an integer from 1 to 4 or a responsive map"
+        elif child_count >= 2:
+            return (
+                f"Component '{component_id}' Grid.props.cols must be a responsive map when the Grid "
+                "has 2 or more children; scalar cols do not express mobile intent"
+            )
         if props.get("gap") is not None and props["gap"] not in _allowed(component_type, "gap", {"sm", "md", "lg"}):
             return _enum_error(component_id, component_type, "gap", props["gap"])
     elif component_type == "Image":
@@ -332,6 +357,11 @@ class A2UIValidator:
         if contains_dangerous_content(payload):
             return False, "Rejected: payload contains a forbidden script/iframe/eval string"
 
+        if action_key in {"createSurface", "updateComponents"} and "styles" in payload:
+            styles_error = validate_surface_css(payload["styles"])
+            if styles_error:
+                return False, styles_error
+
         if action_key == "createSurface":
             return cls._validate_create_surface(payload)
         elif action_key == "updateComponents":
@@ -395,6 +425,10 @@ class A2UIValidator:
                     return False, f"Component '{child}' has multiple parents"
                 parent_by_child[child] = cid
 
+        layout_error = validate_grid_content_fit(components, parent_by_child)
+        if layout_error:
+            return False, layout_error
+
         data_model = payload.get("dataModel", {})
         if not isinstance(data_model, dict):
             return False, "createSurface dataModel must be an object"
@@ -454,6 +488,7 @@ class A2UIValidator:
         if not isinstance(components, list):
             return False, "updateComponents must include a list of 'components'"
 
+        parent_by_child: Dict[str, str] = {}
         for comp in components:
             if not isinstance(comp, dict):
                 return False, "Each component must be an object"
@@ -470,8 +505,14 @@ class A2UIValidator:
             action_error = _validate_action(comp)
             if action_error:
                 return False, action_error
+            children = comp.get("children")
+            if isinstance(children, list):
+                for child in children:
+                    if isinstance(child, str):
+                        parent_by_child[child] = cid
 
-        return True, None
+        layout_error = validate_grid_content_fit(components, parent_by_child)
+        return (False, layout_error) if layout_error else (True, None)
 
     @classmethod
     def _validate_update_data_model(cls, payload: Dict[str, Any]) -> Tuple[bool, Optional[str]]:

@@ -4,12 +4,14 @@ import asyncio
 import httpx
 import re
 import time
+import logging
 from typing import Any, Dict, List, Optional
 
 from .base import LLMResult, ModelAdapter, ProgressCallback
 from ..prompts.apple_designer import AppleDesignerPrompt
 from ..sanitizers import normalize_component_class_name, sanitize_message
 from ..validators.a2ui_validator import ASTRYX_ALLOWED_COMPONENTS, A2UIValidator, ValidationIssue
+from ..generators.polish import polish_create_surface
 from ..research.astryx_cli import AstryxCLIProvider, get_astryx_cli_provider
 from ..research.decision import (
     DECISION_ARGUMENT_SCHEMA,
@@ -22,6 +24,8 @@ _MAX_TOOL_ROUNDS = 3
 _MAX_TOOL_CALLS = 5
 _MAX_RESEARCH_CONTEXT_CHARS = 24_000
 _ACTION_KEYS = ("createSurface", "updateComponents", "updateDataModel")
+
+logger = logging.getLogger("buildui.agent.usage")
 
 _COMPONENT_ALIASES = {
     "div": "Container",
@@ -179,6 +183,128 @@ def _merge_tool_call_delta(
             call["name"] += function["name"]
         if isinstance(function.get("arguments"), str):
             call["arguments"] += function["arguments"]
+
+
+def _empty_usage_totals() -> Dict[str, int]:
+    return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+
+def _merge_usage(total: Dict[str, int], usage: Optional[Dict[str, Any]]) -> None:
+    if not usage:
+        return
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        value = usage.get(key)
+        if isinstance(value, int):
+            total[key] = total.get(key, 0) + value
+
+
+def _usage_event(
+    *,
+    provider: str,
+    model: str,
+    phase: str,
+    attempt: int,
+    tool_round: int,
+    usage: Optional[Dict[str, Any]],
+    research_context_chars: int,
+    status: int,
+    error: Optional[str] = None,
+) -> Dict[str, Any]:
+    """One request-level usage record. Contains counts only, never content."""
+    return {
+        "provider": provider,
+        "model": model,
+        "phase": phase,
+        "attempt": attempt,
+        "tool_round": tool_round,
+        "status": status,
+        "prompt_tokens": (usage or {}).get("prompt_tokens"),
+        "completion_tokens": (usage or {}).get("completion_tokens"),
+        "total_tokens": (usage or {}).get("total_tokens"),
+        "usage_reported": bool(usage),
+        "research_context_chars": research_context_chars,
+        "error": error,
+    }
+
+
+def _log_usage_event(event: Dict[str, Any]) -> None:
+    logger.info(
+        "usage phase=%s attempt=%s tool_round=%s status=%s input=%s output=%s total=%s "
+        "research_chars=%s reported=%s error=%s",
+        event.get("phase"),
+        event.get("attempt"),
+        event.get("tool_round"),
+        event.get("status"),
+        event.get("prompt_tokens"),
+        event.get("completion_tokens"),
+        event.get("total_tokens"),
+        event.get("research_context_chars"),
+        event.get("usage_reported"),
+        (event.get("error") or "-")[:120],
+    )
+
+
+def _usage_summary(
+    events: List[Dict[str, Any]],
+    total_usage: Dict[str, int],
+    research_calls: List[Dict[str, Any]],
+    research_context_chars: int,
+) -> Dict[str, Any]:
+    """Aggregate usage by phase so one turn can be explained at a glance."""
+    by_phase: Dict[str, Dict[str, int]] = {}
+    for event in events:
+        phase = str(event.get("phase") or "unknown")
+        bucket = by_phase.setdefault(
+            phase,
+            {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "unreported": 0},
+        )
+        bucket["requests"] += 1
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            value = event.get(key)
+            if isinstance(value, int):
+                bucket[key] += value
+        if not event.get("usage_reported"):
+            bucket["unreported"] += 1
+    research_chars = sum(
+        call.get("context_chars", 0) for call in research_calls
+        if isinstance(call.get("context_chars"), int)
+    )
+    return {
+        "requests": len(events),
+        "prompt_tokens": total_usage.get("prompt_tokens", 0),
+        "completion_tokens": total_usage.get("completion_tokens", 0),
+        "total_tokens": total_usage.get("total_tokens", 0),
+        "by_phase": by_phase,
+        "events": events,
+        "research": {
+            "calls": len(research_calls),
+            "context_chars": research_chars,
+            "total_research_context_chars": research_context_chars,
+        },
+    }
+
+
+def _log_usage_summary(summary: Dict[str, Any]) -> None:
+    for phase, bucket in sorted(summary.get("by_phase", {}).items()):
+        logger.info(
+            "usage_summary phase=%s requests=%s input=%s output=%s total=%s unreported=%s",
+            phase,
+            bucket.get("requests"),
+            bucket.get("prompt_tokens"),
+            bucket.get("completion_tokens"),
+            bucket.get("total_tokens"),
+            bucket.get("unreported"),
+        )
+    research = summary.get("research", {})
+    logger.info(
+        "usage_summary total requests=%s input=%s output=%s total=%s research_calls=%s research_chars=%s",
+        summary.get("requests"),
+        summary.get("prompt_tokens"),
+        summary.get("completion_tokens"),
+        summary.get("total_tokens"),
+        research.get("calls"),
+        research.get("context_chars"),
+    )
 
 
 def _research_summary(
@@ -465,14 +591,6 @@ def _normalize_create_surface(message: Dict[str, Any]) -> Dict[str, Any]:
                     node["children"] = existing + inferred
                 break
 
-    # A two-panel booking/info composition must not collapse to a one-column
-    # grid merely because the model emitted a conservative default.
-    for node in component_by_id.values():
-        if node.get("component") == "Grid" and len(node.get("children") or []) >= 2:
-            props = node.setdefault("props", {})
-            if props.get("cols") == 1:
-                props["cols"] = {"base": 1, "md": 2}
-
     # Drop the model's accidental empty page-main wrapper (it reuses the
     # surface id as a container); its content was re-parented above.
     components = [component for component in components
@@ -574,6 +692,8 @@ def _normalize_create_surface(message: Dict[str, Any]) -> Dict[str, Any]:
         "components": components,
         "dataModel": surface.get("dataModel") or {},
     }
+    if "styles" in surface:
+        normalized_surface["styles"] = surface["styles"]
     return {**message, "version": message.get("version") or "1.0", "createSurface": normalized_surface}
 
 
@@ -818,6 +938,21 @@ class OpenRouterAdapter(ModelAdapter):
         research_calls: List[Dict[str, Any]] = []
         research_context_chars = 0
         required_but_missing = False
+        usage_events: List[Dict[str, Any]] = []
+        usage_logged = False
+
+        def usage_payload() -> Dict[str, Any]:
+            nonlocal usage_logged
+            summary = _usage_summary(
+                usage_events,
+                total_usage,
+                research_calls,
+                research_context_chars,
+            )
+            if not usage_logged:
+                _log_usage_summary(summary)
+                usage_logged = True
+            return summary
 
         while attempt < _MAX_ATTEMPTS:
             decision_required = research_required is None
@@ -948,8 +1083,24 @@ class OpenRouterAdapter(ModelAdapter):
                                 if isinstance(reasoning, str):
                                     streamed_reasoning += reasoning
                 if attempt_usage:
-                    for key, value in attempt_usage.items():
-                        total_usage[key] = total_usage.get(key, 0) + value
+                    _merge_usage(total_usage, attempt_usage)
+                request_phase = (
+                    "research" if decision_required or tool_rounds > 0
+                    else "generation" if attempt == 0
+                    else "repair"
+                )
+                usage_event = _usage_event(
+                    provider=self.name,
+                    model=self.model,
+                    phase=request_phase,
+                    attempt=attempt + 1,
+                    tool_round=tool_rounds,
+                    usage=attempt_usage,
+                    research_context_chars=research_context_chars,
+                    status=res.status_code,
+                )
+                usage_events.append(usage_event)
+                _log_usage_event(usage_event)
             except httpx.HTTPError as exc:
                 last_error = f"network error: {exc}"
                 return LLMResult(
@@ -958,6 +1109,8 @@ class OpenRouterAdapter(ModelAdapter):
                     provider=self.name,
                     ok=False,
                     error=last_error,
+                    usage=total_usage or None,
+                    usage_breakdown=usage_payload(),
                     research=_research_summary(research_required, research_calls, required_but_missing=required_but_missing, reason=research_reason),
                 )
 
@@ -969,6 +1122,8 @@ class OpenRouterAdapter(ModelAdapter):
                     provider=self.name,
                     ok=False,
                     error=last_error,
+                    usage=total_usage or None,
+                    usage_breakdown=usage_payload(),
                     research=_research_summary(research_required, research_calls, required_but_missing=required_but_missing, reason=research_reason),
                 )
             if res.status_code != 200:
@@ -978,6 +1133,8 @@ class OpenRouterAdapter(ModelAdapter):
                     provider=self.name,
                     ok=False,
                     error=f"HTTP {res.status_code}: {response_body[:200]}",
+                    usage=total_usage or None,
+                    usage_breakdown=usage_payload(),
                     research=_research_summary(research_required, research_calls, required_but_missing=required_but_missing, reason=research_reason),
                 )
 
@@ -1053,6 +1210,7 @@ class OpenRouterAdapter(ModelAdapter):
                                         "error": "Astryx provider returned an invalid result.",
                                     }
                                 lookup_status = lookup_result.get("status", "failed")
+                                lookup_context_chars = len(json.dumps(lookup_result, ensure_ascii=False))
                                 research_calls.append({
                                     "tool": lookup_name,
                                     "status": lookup_status,
@@ -1060,6 +1218,8 @@ class OpenRouterAdapter(ModelAdapter):
                                     "error_type": lookup_result.get("error_type"),
                                     "cli_version": lookup_result.get("cli_version"),
                                     "duration_ms": round((time.perf_counter() - tool_started) * 1000, 1),
+                                    "result_chars": lookup_context_chars,
+                                    "context_chars": lookup_context_chars,
                                 })
                                 required_but_missing = lookup_status not in {"success", "partial"}
                                 tool_result = {
@@ -1126,6 +1286,7 @@ class OpenRouterAdapter(ModelAdapter):
                                     "error": "Astryx provider returned an invalid result.",
                                 }
                             call_status = tool_result.get("status", "failed")
+                            tool_context_chars = len(json.dumps(tool_result, ensure_ascii=False))
                             research_calls.append({
                                 "tool": call["name"],
                                 "status": call_status,
@@ -1133,6 +1294,8 @@ class OpenRouterAdapter(ModelAdapter):
                                 "error_type": tool_result.get("error_type"),
                                 "cli_version": tool_result.get("cli_version"),
                                 "duration_ms": round((time.perf_counter() - tool_started) * 1000, 1),
+                                "result_chars": tool_context_chars,
+                                "context_chars": tool_context_chars,
                             })
                             if call_status in {"success", "partial"}:
                                 required_but_missing = False
@@ -1204,7 +1367,7 @@ class OpenRouterAdapter(ModelAdapter):
 
             raw = streamed_raw or streamed_reasoning or None
             if raw is None:
-                last_error = f"{self.provider_label} returned an empty completion (likely token cap)"
+                last_error = f"{self.provider_label} returned no text or tool call"
                 return LLMResult(
                     text=None,
                     a2ui=None,
@@ -1239,6 +1402,7 @@ class OpenRouterAdapter(ModelAdapter):
                             a2ui=None,
                             provider=self.name,
                             usage=total_usage or None,
+                            usage_breakdown=usage_payload(),
                             research=_research_summary(
                                 research_required,
                                 research_calls,
@@ -1271,6 +1435,8 @@ class OpenRouterAdapter(ModelAdapter):
                             repair_error = "createSurface has no visible content"
                     if repair_error is None:
                         candidate = sanitize_message(parsed)
+                        if "createSurface" in candidate:
+                            candidate = polish_create_surface(candidate)
                         valid, validation_error = A2UIValidator.validate_message(candidate)
                         if valid:
                             return LLMResult(
@@ -1278,7 +1444,9 @@ class OpenRouterAdapter(ModelAdapter):
                                 a2ui=candidate,
                                 provider=self.name,
                                 usage=total_usage or None,
-                                research=_research_summary(
+                                validated=True,
+                                usage_breakdown=usage_payload(),
+                        research=_research_summary(
                                     research_required,
                                     research_calls,
                                     required_but_missing=required_but_missing,

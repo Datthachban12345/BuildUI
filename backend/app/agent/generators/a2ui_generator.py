@@ -40,7 +40,7 @@ class A2UIGenerator:
             )
 
         # --- Sanitize + Validate LLM output ---
-        if result.ok and result.a2ui is not None:
+        if result.ok and result.a2ui is not None and not result.validated:
             if isinstance(result.a2ui, dict) and "createSurface" in result.a2ui:
                 # Design-system polish: fill missing Apple spacing/type tokens
                 # on unstyled nodes only; already-styled surfaces pass through
@@ -51,6 +51,8 @@ class A2UIGenerator:
             if not valid:
                 result.ok = False
                 result.error = f"A2UI validation failed: {error}"
+            else:
+                result.validated = True
         if result.ok:
             return result
 

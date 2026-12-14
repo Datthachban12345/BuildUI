@@ -96,7 +96,7 @@
       {
         "id": "services-grid",
         "component": "Grid",
-        "props": { "cols": 3, "gap": "lg" },
+        "props": { "cols": { "base": 1, "sm": 2, "lg": 3 }, "gap": "lg" },
         "children": ["service-card-1", "service-card-2", "service-card-3"]
       },
       {
@@ -137,7 +137,7 @@
       {
         "id": "pricing-grid",
         "component": "Grid",
-        "props": { "cols": 2, "gap": "lg" },
+        "props": { "cols": { "base": 1, "lg": 2 }, "gap": "lg" },
         "children": ["price-card-standard", "price-card-editorial"]
       },
       {

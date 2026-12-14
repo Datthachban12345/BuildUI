@@ -117,7 +117,7 @@ def test_explicit_chart_requirements_are_reported_when_missing():
     )
     assert any("requests 2 chart(s)" in issue for issue in issues)
 
-def test_dashboard_requires_distinct_navigation_and_workspace_regions():
+def test_design_quality_does_not_infer_dashboard_shell_from_prompt_keywords():
     message = {
         "version": "1.0",
         "createSurface": {
@@ -128,7 +128,7 @@ def test_dashboard_requires_distinct_navigation_and_workspace_regions():
         },
     }
     issues = assess_required_feature_issues(message, "Dashboard dự án")
-    assert any("app shell" in issue for issue in issues)
+    assert not any("app shell" in issue for issue in issues)
 
 def test_fixture_integrity():
     fixture_dir = Path(__file__).resolve().parent.parent / "fixtures" / "a2ui"

@@ -1,5 +1,5 @@
 {
-  "version": "2.1",
+  "version": "2.4",
   "catalogId": "astryx-web-v1",
   "root": {"id": "root", "component": "Container", "relationshipField": "children"},
   "quota": {"maxComponentsPerSurface": 200},
@@ -7,5 +7,39 @@
     "modelFacing": "semantic-props-plus-className",
     "forbiddenProps": ["style"]
   },
-  "breakpoints": ["base", "sm", "md", "lg"]
+  "breakpoints": ["base", "sm", "md", "lg"],
+  "responsive": {
+    "component": "Grid",
+    "prop": "cols",
+    "mode": "mobile-first",
+    "baseBreakpoint": "base",
+    "minColumns": 1,
+    "maxColumns": 4,
+    "requireMapWhenChildren": 2,
+    "layoutFit": {
+      "breakpointMinWidthsPx": {"base": 0, "sm": 640, "md": 768, "lg": 1024},
+      "referenceSurfaceWidthsPx": {"base": 390, "sm": 640, "md": 768, "lg": 1280},
+      "gridGapsPx": {"sm": 12, "md": 24, "lg": 32},
+      "semanticContainerMaxWidthsPx": {"sm": 640, "md": 768, "lg": 1024, "xl": 1280},
+      "utilityContainerMaxWidthsPx": {
+        "max-w-xs": 320, "max-w-sm": 384, "max-w-md": 448, "max-w-lg": 512,
+        "max-w-xl": 576, "max-w-2xl": 672, "max-w-3xl": 768, "max-w-4xl": 896,
+        "max-w-5xl": 1024, "max-w-6xl": 1152, "max-w-7xl": 1280,
+        "max-w-screen-sm": 640, "max-w-screen-md": 768, "max-w-screen-lg": 1024
+      },
+      "containerPaddingPx": {"none": 0, "sm": 16, "md": 16, "lg": 16},
+      "wideContainerPaddingPx": {"sm": 16, "md": 24, "lg": 32},
+      "cardPaddingXPx": {"mobile": 16, "wide": 28, "compactWide": 24},
+      "minimumContentWidthPx": 112,
+      "componentMinimumWidthsPx": {
+        "Image": 132, "Heading": 112, "Text": 128, "Button": 120,
+        "Badge": 80, "MetricsCard": 140, "Chart": 280, "DataTable": 360
+      },
+      "additionalInfoWidthPx": 8,
+      "maxInfoSurchargePx": 48,
+      "longTextCharacters": 60,
+      "longTextWidthPx": 16
+    },
+    "description": "Grid suitability is checked per surface width using the effective container width, configured gap, estimated minimum child width, and requested columns. The estimate considers descendant component types and visible information density; simple tiles may use more columns than detailed cards."
+  }
 }

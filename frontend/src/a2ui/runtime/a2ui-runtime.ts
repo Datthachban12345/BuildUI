@@ -104,6 +104,7 @@ export class A2UIRuntime {
         surfaceId: payload.surfaceId,
         title: payload.title || 'Untitled Surface',
         catalogId: payload.catalogId,
+        styles: payload.styles || '',
         components,
         rootId,
         dataModel: payload.dataModel || {},
@@ -145,6 +146,7 @@ export class A2UIRuntime {
         ...currentState,
         components: normalized.components,
         rootId: normalized.rootId,
+        styles: payload.styles === undefined ? currentState.styles : payload.styles,
       };
     }
 

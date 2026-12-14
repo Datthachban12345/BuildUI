@@ -30,7 +30,7 @@
       {
         "id": "metrics-grid",
         "component": "Grid",
-        "props": { "cols": 3, "gap": "md" },
+        "props": { "cols": { "base": 1, "sm": 2, "lg": 3 }, "gap": "md" },
         "children": ["metric-1", "metric-2", "metric-3"]
       },
       {

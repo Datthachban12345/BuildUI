@@ -3,6 +3,7 @@ import { SurfaceState, ComponentId, A2UIComponentNode, A2UIMessage } from '../a2
 import { A2UIRuntime } from '../a2ui/runtime/a2ui-runtime';
 import { ChatMessage } from './chat/chat-store';
 import type { ConsoleEventPayload, MetricsPayload, StreamChunk } from '../services/agent-api';
+import type { VisualQualityPayload } from '../services/agent-api';
 
 export type { ChatMessage } from './chat/chat-store';
 
@@ -10,7 +11,8 @@ export interface WorkspaceStoreProps {
   onSendPromptToBackend: (
     prompt: string,
     currentSurface: SurfaceState | null,
-    onStreamChunk: (chunk: StreamChunk) => void
+    onStreamChunk: (chunk: StreamChunk) => void,
+    visualQuality?: VisualQualityPayload
   ) => Promise<void>;
   onLoadFixtureData: (fixtureName: string) => Promise<A2UIMessage | null>;
 }
@@ -53,6 +55,7 @@ function isConsoleEventPayload(value: unknown): value is ConsoleEventPayload {
 
 export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: WorkspaceStoreProps) {
   const [surface, setSurface] = useState<SurfaceState | null>(null);
+  const [visualQuality, setVisualQuality] = useState<VisualQualityPayload | null>(null);
   const [selectedId, setSelectedId] = useState<ComponentId | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
@@ -193,7 +196,8 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
           if (chunk.message) {
             applyA2UIMessage(chunk.message);
           }
-        }
+        },
+        visualQuality || undefined,
       );
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : String(err);
@@ -214,7 +218,7 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
         prev.map((m) => (m.id === agentMsgId ? { ...m, isStreaming: false } : m))
       );
     }
-  }, [onSendPromptToBackend, surface, applyA2UIMessage]);
+  }, [onSendPromptToBackend, surface, visualQuality, applyA2UIMessage]);
 
   // 2. Direct property edit from Inspector
   const handleUpdateComponent = useCallback((updatedComp: A2UIComponentNode) => {
@@ -266,6 +270,8 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
 
   return {
     surface,
+    visualQuality,
+    setVisualQuality,
     selectedId,
     setSelectedId,
     messages,

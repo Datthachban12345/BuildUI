@@ -2,6 +2,10 @@ import React from 'react';
 import { Image as ImageIcon } from 'lucide-react';
 import { twMerge } from 'tailwind-merge';
 import { A2UIComponentNode } from '../../a2ui/protocol/a2ui-types';
+import {
+  gridMinimumWidthForSurface,
+  resolveGridColumnCount,
+} from '../../a2ui/renderer/responsive-grid-layout';
 import catalog from '../../../../shared/a2ui-catalog.json';
 
 interface AstryxComponentProps {
@@ -10,6 +14,7 @@ interface AstryxComponentProps {
   dataModel: Record<string, any>;
   onAction?: (actionName: string, payload?: any, componentId?: string) => void;
   onUpdateDataModel?: (path: string, value: any) => void;
+  gridMinimumWidths?: { mobile: number; wide: number };
 }
 
 const componentClasses = (node: A2UIComponentNode, ...structural: string[]) =>
@@ -17,6 +22,25 @@ const componentClasses = (node: A2UIComponentNode, ...structural: string[]) =>
     typeof node.props?.className === 'string' ? node.props.className : '',
     ...structural,
   );
+
+/** Tailwind spacing step is 0.25rem; only 4px-based tokens reach the renderer. */
+const SPACING_STEP_REM = 0.25;
+
+/**
+ * Reads a model's vertical padding token so the renderer can compress it on
+ * narrow surfaces instead of inheriting desktop-scale section rhythm.
+ */
+function mobileSectionPadding(node: A2UIComponentNode): string | undefined {
+  const className = typeof node.props?.className === 'string' ? node.props.className : '';
+  if (!className) return undefined;
+  let largest = 0;
+  for (const token of className.split(/\s+/)) {
+    const match = /^(?:py|pt|pb)-(\d+)$/.exec(token);
+    if (match) largest = Math.max(largest, Number(match[1]));
+  }
+  if (!largest) return undefined;
+  return `${largest * SPACING_STEP_REM}rem`;
+}
 
 export const AstryxContainer: React.FC<AstryxComponentProps> = ({ node, children }) => {
   const maxWidthMap: Record<string, string> = {
@@ -28,17 +52,16 @@ export const AstryxContainer: React.FC<AstryxComponentProps> = ({ node, children
   };
   const maxWidth = typeof node.props?.maxWidth === 'string' ? node.props.maxWidth : '';
   const maxW = maxWidth ? maxWidthMap[maxWidth] || maxWidthMap.xl : '';
-  const paddingMap: Record<string, string> = {
-    none: 'px-0',
-    sm: 'px-4',
-    md: 'px-4 sm:px-6',
-    lg: 'px-4 sm:px-6 lg:px-8',
-  };
   const paddingX = typeof node.props?.paddingX === 'string' ? node.props.paddingX : '';
-  const padding = paddingMap[paddingX] || '';
   return (
     <div
-      className={componentClasses(node, 'mx-auto w-full', maxW, padding)}
+      className={componentClasses(node, 'mx-auto w-full', maxW)}
+      data-a2ui-component="Container"
+      data-a2ui-pad={paddingX || undefined}
+      style={{
+        '--a2ui-pad-yt': mobileSectionPadding(node),
+        '--a2ui-pad-yb': mobileSectionPadding(node),
+      } as React.CSSProperties}
       data-a2ui-id={node.id}
     >
       {children}
@@ -73,6 +96,7 @@ export const AstryxColumn: React.FC<AstryxComponentProps> = ({ node, children })
         alignMap[node.props?.align || 'start'] || 'items-start',
         gapMap[node.props?.gap || 'md'] || 'gap-4',
       )}
+      data-a2ui-component="Column"
       data-a2ui-id={node.id}
     >
       {children}
@@ -103,31 +127,33 @@ export const AstryxRow: React.FC<AstryxComponentProps> = ({ node, children }) =>
   const gap = gapMap[node.props?.gap || 'md'] || 'gap-4';
 
   return (
-    <div className={componentClasses(node, 'flex flex-wrap min-w-0', justify, align, gap)} data-a2ui-id={node.id}>
+    <div
+      className={componentClasses(node, 'flex flex-wrap min-w-0', justify, align, gap)}
+      data-a2ui-component="Row"
+      data-a2ui-id={node.id}
+    >
       {children}
     </div>
   );
 };
 
-export const AstryxGrid: React.FC<AstryxComponentProps> = ({ node, children }) => {
-  const columnClass: Record<number, string> = {
-    1: 'grid-cols-1',
-    2: 'grid-cols-2',
-    3: 'grid-cols-3',
-    4: 'grid-cols-4',
-  };
+export const AstryxGrid: React.FC<AstryxComponentProps> = ({
+  node,
+  children,
+  gridMinimumWidths,
+}) => {
   const requestedCols = node.props?.cols ?? 3;
   const isValidCols = (value: unknown): value is number =>
     typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 4;
   const responsiveCols: Record<string, number> = {};
   if (typeof requestedCols === 'number') {
-    const cols = isValidCols(requestedCols) ? requestedCols : 3;
-    Object.assign(responsiveCols, {
-      base: 1,
-      sm: 2,
-      lg: cols === 1 ? 1 : cols,
-    });
+    // A scalar is intentionally non-responsive: preserve the agent's exact
+    // column count at every surface width. Responsive pages must use a map.
+    const cols = isValidCols(requestedCols) ? requestedCols : 1;
+    responsiveCols.base = cols;
   } else if (requestedCols && typeof requestedCols === 'object') {
+    // Responsive maps are mobile-first. Omitted breakpoints inherit the last
+    // declared value through CSS container-query ordering.
     responsiveCols.base = isValidCols(requestedCols.base) ? requestedCols.base : 1;
     for (const breakpoint of ['sm', 'md', 'lg']) {
       const value = requestedCols[breakpoint as keyof typeof requestedCols];
@@ -136,17 +162,71 @@ export const AstryxGrid: React.FC<AstryxComponentProps> = ({ node, children }) =
   } else {
     responsiveCols.base = 1;
   }
-  const colClasses = [
-    columnClass[responsiveCols.base || 1],
-    responsiveCols.sm ? `sm:${columnClass[responsiveCols.sm]}` : '',
-    responsiveCols.md ? `md:${columnClass[responsiveCols.md]}` : '',
-    responsiveCols.lg ? `lg:${columnClass[responsiveCols.lg]}` : '',
-  ].filter(Boolean);
   const gapMap: Record<string, string> = { sm: 'gap-3', md: 'gap-6', lg: 'gap-8' };
   const gapCls = gapMap[node.props?.gap || 'md'] || gapMap.md;
+  const gridRef = React.useRef<HTMLDivElement>(null);
+  const colsBase = responsiveCols.base || 1;
+  const colsSm = responsiveCols.sm;
+  const colsMd = responsiveCols.md;
+  const colsLg = responsiveCols.lg;
+  const minMobile = gridMinimumWidths?.mobile || 112;
+  const minWide = gridMinimumWidths?.wide || 112;
+
+  React.useLayoutEffect(() => {
+    const grid = gridRef.current;
+    if (!grid) return undefined;
+
+    const updateColumns = () => {
+      const style = getComputedStyle(grid);
+      const width = grid.clientWidth
+        - (Number.parseFloat(style.paddingLeft) || 0)
+        - (Number.parseFloat(style.paddingRight) || 0);
+      const surfaceWidth = grid.closest<HTMLElement>('[data-a2ui-surface-scope]')?.clientWidth || width;
+      const gap = Number.parseFloat(style.columnGap) || 0;
+      const minimum = gridMinimumWidthForSurface(surfaceWidth, {
+        mobile: minMobile,
+        wide: minWide,
+      });
+      const effectiveColumns = resolveGridColumnCount(
+        { base: colsBase, sm: colsSm, md: colsMd, lg: colsLg },
+        surfaceWidth,
+        width,
+        gap,
+        minimum,
+      );
+      grid.style.setProperty('--a2ui-cols-runtime', String(effectiveColumns));
+    };
+
+    updateColumns();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', updateColumns);
+      return () => {
+        window.removeEventListener('resize', updateColumns);
+        grid.style.removeProperty('--a2ui-cols-runtime');
+      };
+    }
+    const observer = new ResizeObserver(updateColumns);
+    observer.observe(grid);
+    const surface = grid.closest<HTMLElement>('[data-a2ui-surface-scope]');
+    if (surface) observer.observe(surface);
+    return () => {
+      observer.disconnect();
+      grid.style.removeProperty('--a2ui-cols-runtime');
+    };
+  }, [colsBase, colsSm, colsMd, colsLg, minMobile, minWide]);
 
   return (
-    <div className={componentClasses(node, 'grid w-full min-w-0', ...colClasses, gapCls)} data-a2ui-id={node.id}>
+    <div
+      ref={gridRef}
+      className={componentClasses(node, 'grid w-full min-w-0', gapCls)}
+      data-a2ui-component="Grid"
+      data-a2ui-cols-base={responsiveCols.base || 1}
+      data-a2ui-grid-sm={responsiveCols.sm || undefined}
+      data-a2ui-grid-md={responsiveCols.md || undefined}
+      data-a2ui-grid-lg={responsiveCols.lg || undefined}
+      style={{ '--a2ui-cols-base': String(responsiveCols.base || 1) } as React.CSSProperties}
+      data-a2ui-id={node.id}
+    >
       {children}
     </div>
   );
@@ -157,19 +237,8 @@ export const AstryxHeading: React.FC<AstryxComponentProps> = ({ node }) => {
   const level = [1, 2, 3, 4].includes(requestedLevel) ? requestedLevel : 2;
   const text = typeof node.props?.text === 'string' ? node.props.text : '';
   const Tag = `h${level}` as keyof JSX.IntrinsicElements;
-  const levelStyles: Record<number, string> = {
-    1: 'text-4xl md:text-5xl font-semibold tracking-tight leading-tight',
-    2: 'text-2xl md:text-3xl font-semibold tracking-tight',
-    3: 'text-xl font-medium tracking-tight',
-    4: 'text-lg font-medium',
-  };
-  const scaleStyles: Record<string, string> = {
-    sm: 'text-xl md:text-2xl',
-    md: 'text-2xl md:text-3xl',
-    lg: 'text-3xl md:text-4xl',
-    xl: 'text-4xl md:text-5xl',
-    display: 'text-5xl md:text-6xl',
-  };
+  // Typography size is renderer-owned: the semantic scale/level is resolved in
+  // a2ui.css against the surface width, never against the browser viewport.
   const toneStyles: Record<string, string> = {
     default: level === 1 ? 'text-zinc-950' : 'text-zinc-900',
     muted: 'text-zinc-600',
@@ -192,31 +261,25 @@ export const AstryxHeading: React.FC<AstryxComponentProps> = ({ node }) => {
     bold: 'font-bold',
   };
   return (
-    <Tag className={componentClasses(
-      node,
-      scaleStyles[scale] || levelStyles[level],
-      weightStyles[weight] || '',
-      toneStyles[tone] || toneStyles.default,
-      alignStyles[align] || alignStyles.left,
-    )} data-a2ui-id={node.id}>
+    <Tag
+      data-a2ui-component="Heading"
+      data-a2ui-heading-level={level}
+      data-a2ui-scale={scale || undefined}
+      className={componentClasses(
+        node,
+        'font-semibold tracking-tight leading-tight',
+        weightStyles[weight] || '',
+        toneStyles[tone] || toneStyles.default,
+        alignStyles[align] || alignStyles.left,
+      )}
+      data-a2ui-id={node.id}
+    >
       {text}
     </Tag>
   );
 };
 
 export const AstryxText: React.FC<AstryxComponentProps> = ({ node }) => {
-  const sizeStyles: Record<string, string> = {
-    xs: 'text-xs',
-    sm: 'text-sm',
-    base: 'text-sm md:text-base',
-    lg: 'text-lg',
-    xl: 'text-xl',
-    '2xl': 'text-2xl',
-    '3xl': 'text-3xl',
-    '4xl': 'text-4xl',
-    '5xl': 'text-5xl',
-    '6xl': 'text-6xl',
-  };
   const toneStyles: Record<string, string> = {
     default: 'text-zinc-700',
     muted: 'text-zinc-600',
@@ -238,14 +301,18 @@ export const AstryxText: React.FC<AstryxComponentProps> = ({ node }) => {
   const tone = typeof node.props?.tone === 'string' ? node.props.tone : 'muted';
   const align = typeof node.props?.align === 'string' ? node.props.align : 'left';
   return (
-    <p className={componentClasses(
-      node,
-      sizeStyles[size] || sizeStyles.base,
-      weightStyles[weight] || 'font-normal',
-      toneStyles[tone] || toneStyles.muted,
-      alignStyles[align] || alignStyles.left,
-      'leading-relaxed',
-    )} data-a2ui-id={node.id}>
+    <p
+      data-a2ui-component="Text"
+      data-a2ui-size={size}
+      className={componentClasses(
+        node,
+        weightStyles[weight] || 'font-normal',
+        toneStyles[tone] || toneStyles.muted,
+        alignStyles[align] || alignStyles.left,
+        'leading-relaxed',
+      )}
+      data-a2ui-id={node.id}
+    >
       {typeof node.props?.text === 'string' ? node.props.text : ''}
     </p>
   );
@@ -278,6 +345,7 @@ export const AstryxButton: React.FC<AstryxComponentProps> = ({ node, onAction })
     <button
       onClick={handleClick}
       className={componentClasses(node, 'transition-all duration-200 cursor-pointer inline-flex items-center justify-center', variants[variant] || variants.primary, sizes[size] || sizes.md)}
+      data-a2ui-component="Button"
       data-a2ui-id={node.id}
     >
       {node.props?.label || 'Button'}
@@ -295,7 +363,8 @@ export const AstryxCard: React.FC<AstryxComponentProps> = ({ node, children }) =
   const variant = node.props?.variant || 'default';
   return (
     <div
-      className={componentClasses(node, 'h-full flex flex-col', variants[variant] || variants.default)}
+      className={componentClasses(node, 'h-full flex min-w-0 flex-col', variants[variant] || variants.default)}
+      data-a2ui-component="Card"
       data-a2ui-id={node.id}
     >
       {node.props?.title && (
@@ -349,6 +418,7 @@ export const AstryxInput: React.FC<AstryxComponentProps> = ({ node, dataModel, o
       onChange={handleChange}
       placeholder={node.props?.placeholder || ''}
       className={componentClasses(node, 'w-full bg-zinc-50 border border-zinc-200 focus:border-zinc-400 focus:bg-white focus:ring-4 focus:ring-zinc-100 rounded-xl px-4 py-3 text-sm text-zinc-900 placeholder-zinc-400 outline-none transition duration-200')}
+      data-a2ui-component="Input"
       data-a2ui-id={node.id}
     />
   );
@@ -554,7 +624,7 @@ export const AstryxDataTable: React.FC<AstryxComponentProps> = ({ node, dataMode
   const columns: Array<{ key: string; title: string; sortable?: boolean; type?: string }> = node.props?.columns || [];
 
   return (
-    <div className={componentClasses(node, 'space-y-4')} data-a2ui-id={node.id}>
+    <div className={componentClasses(node, 'space-y-4')} data-a2ui-component="DataTable" data-a2ui-id={node.id}>
       {node.props?.searchable && (
         <input
           type="text"
@@ -669,6 +739,7 @@ export const AstryxImage: React.FC<AstryxComponentProps> = ({ node }) => {
     return (
       <div
         className={componentClasses(node, 'overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-50', ratioCls)}
+        data-a2ui-component="Image"
         data-a2ui-id={node.id}
       >
         <img
@@ -689,6 +760,7 @@ export const AstryxImage: React.FC<AstryxComponentProps> = ({ node }) => {
   return (
     <div
       className={componentClasses(node, 'flex items-center justify-center rounded-2xl border border-zinc-200 bg-zinc-100', ratioCls)}
+      data-a2ui-component="Image"
       data-a2ui-id={node.id}
     >
       <ImageIcon className="h-6 w-6 text-zinc-400" aria-hidden />

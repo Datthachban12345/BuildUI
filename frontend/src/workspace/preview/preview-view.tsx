@@ -4,6 +4,8 @@ import { A2UIRendererView } from '../../a2ui/renderer/a2ui-renderer-view';
 import { Sparkles } from 'lucide-react';
 import { ViewportBarView } from './viewport-bar/viewport-bar-view';
 import { usePreviewStore } from './preview-store';
+import { assessVisualQuality, VisualQualityReport } from '../../a2ui/renderer/visual-quality';
+import type { VisualQualityPayload } from '../../../services/agent-api';
 
 export interface PreviewViewProps {
   surface: SurfaceState | null;
@@ -16,6 +18,7 @@ export interface PreviewViewProps {
   onRedo?: () => void;
   canUndo?: boolean;
   canRedo?: boolean;
+  onVisualQualityChange?: (quality: VisualQualityPayload) => void;
 }
 
 export const PreviewView: React.FC<PreviewViewProps> = ({
@@ -29,7 +32,11 @@ export const PreviewView: React.FC<PreviewViewProps> = ({
   onRedo,
   canUndo,
   canRedo,
+  onVisualQualityChange,
 }) => {
+  const artboardRef = React.useRef<HTMLDivElement>(null);
+  const [quality, setQuality] = React.useState<VisualQualityReport | null>(null);
+  const [qualityOpen, setQualityOpen] = React.useState(false);
   const {
     viewport,
     setViewport,
@@ -39,6 +46,25 @@ export const PreviewView: React.FC<PreviewViewProps> = ({
     resetZoom,
     viewportWidths,
   } = usePreviewStore();
+
+  const runQualityCheck = React.useCallback(() => {
+    if (!artboardRef.current) return;
+    const surface = artboardRef.current.querySelector<HTMLElement>('[data-a2ui-surface-scope]');
+    if (!surface) return;
+    const report = assessVisualQuality(surface, viewport);
+    setQuality(report);
+    onVisualQualityChange?.(report);
+  }, [viewport, onVisualQualityChange]);
+
+  React.useEffect(() => {
+    if (!surface) {
+      setQuality(null);
+      setQualityOpen(false);
+      return;
+    }
+    const timer = window.setTimeout(runQualityCheck, 180);
+    return () => window.clearTimeout(timer);
+  }, [surface, viewport, zoom, runQualityCheck]);
 
   return (
     <main className="flex-1 flex flex-col h-full bg-[#f5f5f7] overflow-hidden select-none">
@@ -59,7 +85,59 @@ export const PreviewView: React.FC<PreviewViewProps> = ({
       />
 
       {/* Canvas Viewport Scroll Area */}
-      <div className="flex-1 overflow-auto p-10 flex items-start justify-center">
+      <div className="relative flex-1 overflow-auto p-10 flex items-start justify-center">
+        {surface && (
+          <div className="fixed bottom-5 right-5 z-30 flex flex-col items-end gap-2">
+            {qualityOpen && quality && (
+              <div
+                data-testid="visual-quality-report"
+                className="w-[280px] rounded-2xl border border-zinc-200/90 bg-white/95 p-4 shadow-[0_16px_48px_rgba(0,0,0,0.12)] backdrop-blur-md"
+              >
+                <div className="flex items-end justify-between border-b border-zinc-100 pb-3">
+                  <div>
+                    <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-400">
+                      Điểm chất lượng
+                    </div>
+                    <div className="mt-1 text-xs text-zinc-500">{viewport} view</div>
+                  </div>
+                  <div className="text-3xl font-semibold tracking-tight text-zinc-950">
+                    {quality.overall}<span className="text-sm text-zinc-400">/100</span>
+                  </div>
+                </div>
+                <div className="mt-3 space-y-3">
+                  {quality.categories.map((category) => (
+                    <div key={category.name}>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-zinc-800">{category.name}</span>
+                        <span className="tabular-nums text-zinc-500">{category.score}/100</span>
+                      </div>
+                      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-zinc-100">
+                        <div
+                          className="h-full rounded-full bg-zinc-800"
+                          style={{ width: `${category.score}%` }}
+                        />
+                      </div>
+                      <div className="mt-1 text-[11px] leading-relaxed text-zinc-500">
+                        {category.finding}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            <button
+              type="button"
+              data-testid="visual-quality-button"
+              onClick={() => {
+                runQualityCheck();
+                setQualityOpen((open) => !open);
+              }}
+              className="rounded-full border border-zinc-200 bg-white px-3 py-2 text-xs font-semibold text-zinc-700 shadow-lg transition hover:border-zinc-300 hover:text-zinc-950"
+            >
+              Chấm điểm
+            </button>
+          </div>
+        )}
         {!surface ? (
           /* Apple-style Empty Canvas */
           <div className="my-auto max-w-md text-center p-10 rounded-3xl border border-zinc-200/80 bg-white shadow-[0_4px_24px_rgba(0,0,0,0.04)] space-y-4">
@@ -82,6 +160,7 @@ export const PreviewView: React.FC<PreviewViewProps> = ({
         ) : (
           /* Live Interactive Surface Artboard - Apple floating display */
           <div
+            ref={artboardRef}
             className={`w-full ${viewportWidths[viewport]} bg-white border border-zinc-200/90 rounded-3xl shadow-[0_24px_70px_rgba(0,0,0,0.08)] overflow-hidden transition-all duration-300`}
             style={{
               transform: `scale(${zoom})`,

@@ -8,7 +8,6 @@ from typing import AsyncGenerator, Any, Dict, Optional
 from ..generators.a2ui_generator import A2UIGenerator
 from ..generators.live_assembly import chunk_create_surface, section_label
 from ..model_adapters.registry import get_adapter
-from ..validators.a2ui_validator import A2UIValidator
 
 _DEFAULT_BLOCK_DELAY_SECONDS = 0.35
 logger = logging.getLogger(__name__)
@@ -155,10 +154,11 @@ class AgentOrchestrator:
                     "message": "Model vẫn còn thiếu một số tiêu chí bố cục sau các lần tự sửa.",
                     "data": result.quality_warnings,
                 })
-            if result.usage:
+            if result.usage or result.usage_breakdown:
                 yield _sse_event("metrics", {
                     "provider": result.provider,
                     "usage": result.usage,
+                    "usage_breakdown": result.usage_breakdown,
                 })
             elif result.a2ui is not None or result.text:
                 estimate = len(json.dumps(result.a2ui or result.text, ensure_ascii=False)) // 4
@@ -183,37 +183,33 @@ class AgentOrchestrator:
                 yield _sse_event("text", result.text)
 
             if result.a2ui is not None:
-                valid, error = A2UIValidator.validate_message(result.a2ui)
-                if valid:
-                    operation = next((key for key in ("createSurface", "updateComponents", "updateDataModel") if key in result.a2ui), "a2ui")
-                    yield _sse_event("console", {"level": "info", "message": f"Agent đã chọn operation: {operation}"})
-                    if first_a2ui_ms is None:
-                        first_a2ui_ms = (time.perf_counter() - started_at) * 1000
-                        yield _sse_event("metrics", {"first_a2ui_ms": round(first_a2ui_ms, 1), "provider": result.provider})
-                    blocks = chunk_create_surface(result.a2ui)
-                    if streamed_surface:
-                        yield _sse_event("a2ui", result.a2ui)
-                    elif len(blocks) > 1:
+                operation = next((key for key in ("createSurface", "updateComponents", "updateDataModel") if key in result.a2ui), "a2ui")
+                yield _sse_event("console", {"level": "info", "message": f"Agent đã chọn operation: {operation}"})
+                if first_a2ui_ms is None:
+                    first_a2ui_ms = (time.perf_counter() - started_at) * 1000
+                    yield _sse_event("metrics", {"first_a2ui_ms": round(first_a2ui_ms, 1), "provider": result.provider})
+                blocks = chunk_create_surface(result.a2ui)
+                if streamed_surface:
+                    yield _sse_event("a2ui", result.a2ui)
+                elif len(blocks) > 1:
+                    yield _sse_event("console", {
+                        "level": "info",
+                        "message": f"Live Assembly: khởi tạo khung sườn ({len(blocks) - 1} khối section)",
+                    })
+                    yield _sse_event("a2ui", blocks[0])
+                    total = len(blocks) - 1
+                    for index, block in enumerate(blocks[1:], start=1):
+                        delay = float(os.getenv("LIVE_ASSEMBLY_BLOCK_DELAY", str(_DEFAULT_BLOCK_DELAY_SECONDS)))
+                        if delay > 0:
+                            await asyncio.sleep(delay)
+                        first_id = str(block["updateComponents"]["components"][0]["id"])
                         yield _sse_event("console", {
                             "level": "info",
-                            "message": f"Live Assembly: khởi tạo khung sườn ({len(blocks) - 1} khối section)",
+                            "message": f"Lắp ráp khối {index}/{total}: {section_label(first_id)}",
                         })
-                        yield _sse_event("a2ui", blocks[0])
-                        total = len(blocks) - 1
-                        for index, block in enumerate(blocks[1:], start=1):
-                            delay = float(os.getenv("LIVE_ASSEMBLY_BLOCK_DELAY", str(_DEFAULT_BLOCK_DELAY_SECONDS)))
-                            if delay > 0:
-                                await asyncio.sleep(delay)
-                            first_id = str(block["updateComponents"]["components"][0]["id"])
-                            yield _sse_event("console", {
-                                "level": "info",
-                                "message": f"Lắp ráp khối {index}/{total}: {section_label(first_id)}",
-                            })
-                            yield _sse_event("a2ui", block)
-                    else:
-                        yield _sse_event("a2ui", result.a2ui)
+                        yield _sse_event("a2ui", block)
                 else:
-                    yield _sse_event("text", f"Không thể áp dụng cập nhật an toàn: {error}")
+                    yield _sse_event("a2ui", result.a2ui)
             elif not result.text:
                 yield _sse_event("text", "Không thể áp dụng thay đổi lần này. Hãy thử mô tả cụ thể hơn.")
 

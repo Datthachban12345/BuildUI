@@ -10,7 +10,8 @@ export interface WorkspaceViewProps {
   onSendPromptToBackend: (
     prompt: string,
     currentSurface: SurfaceState | null,
-    onStreamChunk: (chunk: StreamChunk) => void
+    onStreamChunk: (chunk: StreamChunk) => void,
+    visualQuality?: import('../services/agent-api').VisualQualityPayload
   ) => Promise<void>;
   onLoadFixtureData: (fixtureName: string) => Promise<A2UIMessage | null>;
   onSurfaceAction?: (actionName: string, payload: any, componentId: string) => void;
@@ -21,10 +22,12 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   onLoadFixtureData,
   onSurfaceAction,
 }) => {
+  const [previewFullscreen, setPreviewFullscreen] = React.useState(false);
   const {
     surface,
     selectedId,
     setSelectedId,
+    setVisualQuality,
     messages,
     isGenerating,
     handleSendMessage,
@@ -80,16 +83,20 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
 
   return (
     <div className="flex w-screen h-screen overflow-hidden bg-[#f5f5f7] text-zinc-900 font-sans">
-      {/* 1. Left Chat Copilot Panel */}
-      <ChatView
-        messages={messages}
-        onSendMessage={handleSendMessage}
-        isGenerating={isGenerating}
-        onLoadFixture={handleLoadFixture}
-      />
+      {/* Chat remains mounted so its conversation state survives fullscreen mode. */}
+      {!previewFullscreen && (
+        <ChatView
+          messages={messages}
+          onSendMessage={handleSendMessage}
+          isGenerating={isGenerating}
+          onLoadFixture={handleLoadFixture}
+        />
+      )}
 
-      {/* 2. Center Live Canvas Artboard */}
+      {/* Live Canvas Artboard */}
       <PreviewView
+        fullscreen={previewFullscreen}
+        onToggleFullscreen={() => setPreviewFullscreen((value) => !value)}
         surface={surface}
         selectedId={selectedId}
         onSelectComponent={setSelectedId}
@@ -100,10 +107,11 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         onRedo={redo}
         canUndo={canUndo}
         canRedo={canRedo}
+        onVisualQualityChange={setVisualQuality}
       />
 
-      {/* 3. Right Property Inspector Drawer */}
-      {selectedId && (
+      {/* Inspector is part of the editor split view, not the published preview. */}
+      {!previewFullscreen && selectedId && (
         <InspectorDrawer
           surface={surface}
           selectedId={selectedId}

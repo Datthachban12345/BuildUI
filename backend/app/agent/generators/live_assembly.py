@@ -84,6 +84,8 @@ def chunk_create_surface(message: Dict[str, Any]) -> List[Dict[str, Any]]:
             "dataModel": surface.get("dataModel") or {},
         },
     }
+    if "styles" in surface:
+        skeleton["createSurface"]["styles"] = surface["styles"]
 
     # 2. One block per section: the section node (with children) + its subtree.
     blocks: List[Dict[str, Any]] = [skeleton]

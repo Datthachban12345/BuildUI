@@ -816,7 +816,7 @@ def test_missing_explicit_charts_get_one_bounded_repair_pass(monkeypatch):
 @pytest.mark.parametrize(
     "props",
     [
-        {"cols": 3, "gap": "lg"},
+        {"cols": {"base": 1, "sm": 2, "lg": 3}, "gap": "lg"},
         {"cols": {"base": 1, "sm": 2, "lg": 4}, "gap": "md"},
         {"paddingX": "lg", "maxWidth": "xl"},
         {"variant": "elevated"},
@@ -871,6 +871,287 @@ def test_a2ui_validator_rejects_out_of_contract_design_props(component, props, e
     valid, error = A2UIValidator.validate_message(message)
     assert not valid
     assert expected_error in error
+
+
+def test_grid_requires_agent_owned_responsive_map_for_multiple_children():
+    message = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "responsive-contract",
+            "components": [
+                {"id": "root", "component": "Container", "children": ["grid"]},
+                {"id": "grid", "component": "Grid", "props": {"cols": 3}, "children": ["a", "b", "c"]},
+                {"id": "a", "component": "Card", "props": {"title": "A"}},
+                {"id": "b", "component": "Card", "props": {"title": "B"}},
+                {"id": "c", "component": "Card", "props": {"title": "C"}},
+            ],
+        },
+    }
+    valid, error = A2UIValidator.validate_message(message)
+    assert not valid
+    assert "responsive map" in error
+    assert "mobile intent" in error
+
+
+def test_grid_accepts_explicit_mobile_first_map():
+    message = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "responsive-contract",
+            "components": [
+                {"id": "root", "component": "Container", "children": ["grid"]},
+                {"id": "grid", "component": "Grid", "props": {"cols": {"base": 1, "sm": 2, "lg": 3}}, "children": ["a", "b", "c"]},
+                {"id": "a", "component": "Card", "props": {"title": "A"}},
+                {"id": "b", "component": "Card", "props": {"title": "B"}},
+                {"id": "c", "component": "Card", "props": {"title": "C"}},
+            ],
+        },
+    }
+    assert A2UIValidator.validate_message(message) == (True, None)
+
+
+@pytest.mark.parametrize(
+    ("cols", "expected_error"),
+    [
+        ({"base": 1, "sm": 2, "md": 2, "lg": 1}, "must not decrease"),
+    ],
+)
+def test_grid_rejects_non_progressive_responsive_maps(cols, expected_error):
+    message = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "responsive-contract",
+            "components": [
+                {"id": "root", "component": "Container", "children": ["grid"]},
+                {"id": "grid", "component": "Grid", "props": {"cols": cols}, "children": ["a", "b"]},
+                {"id": "a", "component": "Card", "props": {"title": "A"}},
+                {"id": "b", "component": "Card", "props": {"title": "B"}},
+            ],
+        },
+    }
+    valid, error = A2UIValidator.validate_message(message)
+    assert not valid
+    assert expected_error in error
+
+
+def test_mobile_two_column_category_tiles_pass_content_width_check():
+    message = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "category-grid",
+            "components": [
+                {
+                    "id": "root",
+                    "component": "Container",
+                    "props": {"maxWidth": "xl", "paddingX": "lg"},
+                    "children": ["grid"],
+                },
+                {
+                    "id": "grid",
+                    "component": "Grid",
+                    "props": {"cols": {"base": 2, "sm": 2, "md": 3, "lg": 4}, "gap": "md"},
+                    "children": ["category-a", "category-b", "category-c", "category-d"],
+                },
+                *[
+                    {
+                        "id": f"category-{letter}",
+                        "component": "Card",
+                        "props": {"title": f"Category {letter}"},
+                        "children": [f"category-image-{letter}"],
+                    }
+                    for letter in ("a", "b", "c", "d")
+                ],
+                *[
+                    {
+                        "id": f"category-image-{letter}",
+                        "component": "Image",
+                        "props": {"alt": f"Category {letter}"},
+                    }
+                    for letter in ("a", "b", "c", "d")
+                ],
+            ],
+        },
+    }
+
+    assert A2UIValidator.validate_message(message) == (True, None)
+
+
+def test_content_aware_grid_fit_rejects_four_detailed_mobile_cards():
+    message = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "dense-product-grid",
+            "components": [
+                {
+                    "id": "root",
+                    "component": "Container",
+                    "props": {"maxWidth": "xl", "paddingX": "lg"},
+                    "children": ["grid"],
+                },
+                {
+                    "id": "grid",
+                    "component": "Grid",
+                    "props": {"cols": {"base": 4, "sm": 4, "md": 4, "lg": 4}, "gap": "md"},
+                    "children": [f"product-{index}" for index in range(4)],
+                },
+                *[
+                    {
+                        "id": f"product-{index}",
+                        "component": "Card",
+                        "props": {
+                            "title": f"Camera {index}",
+                            "description": "Professional camera with advanced image stabilization and a long product description.",
+                        },
+                        "children": [
+                            f"image-{index}",
+                            f"price-{index}",
+                            f"buy-{index}",
+                        ],
+                    }
+                    for index in range(4)
+                ],
+                *[
+                    {
+                        "id": f"image-{index}",
+                        "component": "Image",
+                        "props": {"alt": f"Product image {index}"},
+                    }
+                    for index in range(4)
+                ],
+                *[
+                    {
+                        "id": f"price-{index}",
+                        "component": "Text",
+                        "props": {"text": "$129.00"},
+                    }
+                    for index in range(4)
+                ],
+                *[
+                    {
+                        "id": f"buy-{index}",
+                        "component": "Button",
+                        "props": {"label": "Add to cart"},
+                    }
+                    for index in range(4)
+                ],
+            ],
+        },
+    }
+
+    valid, error = A2UIValidator.validate_message(message)
+    assert not valid
+    assert "at 'base' requests 4 columns" in error
+    assert "Use at most 1 column(s)" in error
+
+
+def test_four_detailed_product_cards_fit_a_wide_desktop_container():
+    message = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "desktop-product-grid",
+            "components": [
+                {
+                    "id": "root",
+                    "component": "Container",
+                    "props": {"maxWidth": "xl", "paddingX": "lg"},
+                    "children": ["grid"],
+                },
+                {
+                    "id": "grid",
+                    "component": "Grid",
+                    "props": {"cols": {"base": 1, "sm": 2, "md": 2, "lg": 4}, "gap": "md"},
+                    "children": [f"product-{index}" for index in range(4)],
+                },
+                *[
+                    {
+                        "id": f"product-{index}",
+                        "component": "Card",
+                        "props": {
+                            "title": f"Camera {index}",
+                            "description": "Professional camera with advanced image stabilization and a detailed feature description.",
+                        },
+                        "children": [
+                            f"image-{index}",
+                            f"price-{index}",
+                            f"buy-{index}",
+                        ],
+                    }
+                    for index in range(4)
+                ],
+                *[
+                    {
+                        "id": f"image-{index}",
+                        "component": "Image",
+                        "props": {"alt": f"Product image {index}"},
+                    }
+                    for index in range(4)
+                ],
+                *[
+                    {
+                        "id": f"price-{index}",
+                        "component": "Text",
+                        "props": {"text": "$129.00"},
+                    }
+                    for index in range(4)
+                ],
+                *[
+                    {
+                        "id": f"buy-{index}",
+                        "component": "Button",
+                        "props": {"label": "Add to cart"},
+                    }
+                    for index in range(4)
+                ],
+            ],
+        },
+    }
+
+    assert A2UIValidator.validate_message(message) == (True, None)
+
+
+def test_container_max_width_can_make_desktop_four_column_cards_too_narrow():
+    message = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "constrained-product-grid",
+            "components": [
+                {
+                    "id": "root",
+                    "component": "Container",
+                    "props": {"maxWidth": "md", "paddingX": "lg"},
+                    "children": ["grid"],
+                },
+                {
+                    "id": "grid",
+                    "component": "Grid",
+                    "props": {"cols": {"base": 1, "sm": 2, "md": 3, "lg": 4}, "gap": "md"},
+                    "children": ["category-a", "category-b", "category-c", "category-d"],
+                },
+                *[
+                    {
+                        "id": f"category-{letter}",
+                        "component": "Card",
+                        "props": {"title": f"Category {letter}"},
+                        "children": [f"image-{letter}"],
+                    }
+                    for letter in ("a", "b", "c", "d")
+                ],
+                *[
+                    {
+                        "id": f"image-{letter}",
+                        "component": "Image",
+                        "props": {"alt": f"Category {letter}"},
+                    }
+                    for letter in ("a", "b", "c", "d")
+                ],
+            ],
+        },
+    }
+
+    valid, error = A2UIValidator.validate_message(message)
+    assert not valid
+    assert "at 'lg' requests 4 columns" in error
+    assert "container 704px" in error
 
 
 def test_class_name_is_canonicalized_to_props_and_props_value_wins():
@@ -1009,7 +1290,7 @@ def test_openrouter_stream_emits_surface_before_completion(monkeypatch):
     assert any(event["payload"].get("updateComponents") for event in progress[1:])
 
 
-def test_design_quality_gate_identifies_missing_commerce_composition():
+def test_design_quality_does_not_infer_commerce_requirements_from_keywords():
     message = {
         "version": "1.0",
         "createSurface": {
@@ -1026,10 +1307,11 @@ def test_design_quality_gate_identifies_missing_commerce_composition():
     }
 
     issues = assess_design_quality(message, "Tạo website thương mại điện tử bán điện thoại")
-    assert any("call-to-action" in issue for issue in issues)
-    assert any("Image" in issue for issue in issues)
-    assert any("prices" in issue for issue in issues)
-    assert not any("three distinct" in issue or "level-1" in issue for issue in issues)
+    assert not any(
+        term in issue.lower()
+        for issue in issues
+        for term in ("commerce", "product", "image", "purchase", "price", "call-to-action")
+    )
 
 
 def test_generation_prompt_builds_domain_specific_design_brief():
@@ -1149,7 +1431,7 @@ def test_polish_fills_missing_spacing_and_typography():
                 {"id": "hero", "component": "Container", "children": ["hero-title"]},
                 {"id": "hero-title", "component": "Heading", "props": {"level": 1, "text": "X"}},
                 {"id": "main-content", "component": "Container"},
-                {"id": "pricing", "component": "Grid", "props": {"cols": 2}, "children": []},
+                {"id": "pricing", "component": "Grid", "props": {"cols": {"base": 1, "lg": 2}}, "children": []},
                 {"id": "footer", "component": "Container"},
             ],
         },

@@ -108,3 +108,19 @@ test('loads both offline fixtures with every component rendered', async ({ page 
     expect(renderedIds).toEqual(expectedIds);
   }
 });
+
+test('scores the actual rendered canvas without relying on prompt keywords', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Mẫu thử' }).click();
+  await page.getByRole('menuitem', { name: 'Minimalist Studio' }).click();
+  await expect(page.getByText('LUMEN STUDIO', { exact: true })).toBeVisible();
+
+  await page.getByTestId('visual-quality-button').click();
+  const report = page.getByTestId('visual-quality-report');
+  await expect(report).toBeVisible();
+  await expect(report).toContainText('Điểm chất lượng');
+  await expect(report).toContainText('Bố cục');
+  await expect(report).toContainText('Đọc');
+  await expect(report).toContainText('Cấu trúc');
+  await expect(report).toContainText('Mật độ');
+});

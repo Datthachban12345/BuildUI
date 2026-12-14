@@ -4,7 +4,7 @@
     "Container": "maxWidth: sm|md|lg|xl|full, paddingX: none|sm|md|lg",
     "Row": "justify: start|center|end|between|around, align: start|center|end, gap: sm|md|lg",
     "Column": "justify: start|center|end|between|around, align: start|center|end, gap: sm|md|lg",
-    "Grid": "cols: 1..4 or responsive map {base, sm, md, lg}, gap: sm|md|lg",
+    "Grid": "cols: responsive map {base, sm, md, lg} (required for 2+ children; scalar 1..4 only when the same count fits every width), gap: sm|md|lg",
     "Heading": "level: 1..4, text, scale: sm|md|lg|xl|display, weight: normal|medium|semibold|bold, tone: default|muted|accent|inverse, align: left|center|right",
     "Text": "text, size: xs|sm|base|lg|xl|2xl|3xl|4xl|5xl|6xl, weight: normal|medium|semibold, tone: default|muted|accent|inverse, align: left|center|right",
     "Image": "src, alt, ratio: wide|tall|square, fit: cover|contain, position: center|top|bottom|left|right",
@@ -34,7 +34,7 @@
       },
       "Grid": {
         "allowedProps": ["cols", "gap", "className"],
-        "props": {"cols": {"type": "integer-or-responsive-map", "values": [1, 2, 3, 4], "breakpoints": ["base", "sm", "md", "lg"]}, "gap": ["sm", "md", "lg"]}
+        "props": {"cols": {"type": "responsive-map-or-integer", "values": [1, 2, 3, 4], "breakpoints": ["base", "sm", "md", "lg"], "responsiveMapRequiredWhenChildren": 2}, "gap": ["sm", "md", "lg"]}
       },
       "Heading": {
         "allowedProps": ["level", "text", "scale", "weight", "tone", "align", "className"],

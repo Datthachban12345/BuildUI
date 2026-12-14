@@ -16,6 +16,7 @@ export interface ResponsiveGridColumns {
 }
 
 export interface A2UIComponentProps extends Record<string, any> {
+  /** Legacy compatibility only; the renderer owns responsive layout. */
   className?: string;
   maxWidth?: "sm" | "md" | "lg" | "xl" | "full";
   paddingX?: "none" | "sm" | "md" | "lg";
@@ -55,12 +56,14 @@ export interface CreateSurfacePayload {
   surfaceId: SurfaceId;
   catalogId: string;
   title?: string;
+  styles?: string;
   components: A2UIComponentNode[];
   dataModel?: Record<string, any>;
 }
 
 export interface UpdateComponentsPayload {
   surfaceId: SurfaceId;
+  styles?: string;
   components: A2UIComponentNode[];
 }
 
@@ -94,6 +97,7 @@ export interface SurfaceState {
   surfaceId: SurfaceId;
   title: string;
   catalogId: string;
+  styles: string;
   components: Record<ComponentId, A2UIComponentNode>;
   rootId: ComponentId | null;
   dataModel: Record<string, any>;
