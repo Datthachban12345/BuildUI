@@ -3,9 +3,15 @@ from typing import Any, List, Optional
 
 import tinycss2
 
+from ..catalog import DESIGN_CONSTRAINTS
+
 
 MAX_SURFACE_CSS_CHARS = 16_000
-_ALLOWED_AT_RULES = {"media", "supports", "container"}
+_ALLOWED_AT_RULES = set(
+    DESIGN_CONSTRAINTS["styling"].get(
+        "surfaceCssAllowedAtRules", ["media", "supports", "container"]
+    )
+)
 _BLOCKED_FUNCTIONS = {
     "url",
     "image",
@@ -96,7 +102,12 @@ def _validate_rule_list(rules: List[Any]) -> Optional[str]:
         if rule_type == "at-rule":
             name = getattr(rule, "lower_at_keyword", "")
             if name not in _ALLOWED_AT_RULES:
-                return f"styles uses unsupported at-rule '@{name}'"
+                allowed = ", ".join(f"@{item}" for item in sorted(_ALLOWED_AT_RULES))
+                return (
+                    f"styles uses unsupported at-rule '@{name}'; "
+                    f"allowed at-rules are {allowed}. Remove the '@{name}' block and "
+                    "express the effect with component props or transitions."
+                )
             if _unsafe_component_values(rule.prelude):
                 return "styles contains unsupported CSS at-rule syntax"
             if rule.content is not None:

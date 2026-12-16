@@ -268,10 +268,14 @@ def _sanitize_component_list(
                 sanitized.extend(nested_sanitized)
                 continue
 
-        # 4g. Strip null values from props
+        # 4g. Strip null values from props. Inert buttons omit action;
+        # models sometimes emit the non-contract alias "none" instead.
         props = node.get("props")
         if isinstance(props, dict):
             cleaned_props = {k: v for k, v in props.items() if v is not None}
+            if cleaned_props.get("action") in {"none", "noop", "no_action"}:
+                cleaned_props.pop("action", None)
+                cleaned_props.pop("actionPayload", None)
             if node.get("component") == "DataTable":
                 _normalize_datatable_props(cleaned_props)
             node["props"] = cleaned_props

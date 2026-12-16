@@ -10,6 +10,7 @@ interface A2UIRendererProps {
   onSelectComponent: (id: ComponentId | null) => void;
   onAction?: (actionName: string, payload?: any, componentId?: string) => void;
   onUpdateDataModel?: (path: string, value: any) => void;
+  activeModalId?: ComponentId | null;
   /** While true, section containers awaiting their Live Assembly block shimmer. */
   isGenerating?: boolean;
 }
@@ -25,6 +26,7 @@ export const A2UIRendererView: React.FC<A2UIRendererProps> = ({
   onSelectComponent,
   onAction,
   onUpdateDataModel,
+  activeModalId = null,
   isGenerating = false,
 }) => {
   const rootNode = surface.rootId ? surface.components[surface.rootId] : undefined;
@@ -78,6 +80,7 @@ export const A2UIRendererView: React.FC<A2UIRendererProps> = ({
           dataModel={surface.dataModel}
           onAction={onAction}
           onUpdateDataModel={onUpdateDataModel}
+          activeModalId={activeModalId}
           gridMinimumWidths={gridMinimumWidths}
         >
           {childElements}

@@ -36,7 +36,7 @@ _DANGEROUS_PATTERNS = [
 ]
 
 # Action allowlist (Phase 7) - actions outside this set are rejected.
-ALLOWED_ACTIONS = {"navigate", "submit_form", "open_modal", "scroll_to"}
+ALLOWED_ACTIONS = {"navigate", "submit_form", "open_modal", "close_modal", "scroll_to"}
 
 
 class ValidationIssue(str):
@@ -227,6 +227,13 @@ def _validate_component_props(component: Dict[str, Any]) -> Optional[str]:
             )
         if props.get("gap") is not None and props["gap"] not in _allowed(component_type, "gap", {"sm", "md", "lg"}):
             return _enum_error(component_id, component_type, "gap", props["gap"])
+    elif component_type == "Input":
+        data_path = props.get("dataPath")
+        if data_path is not None and (not isinstance(data_path, str) or not data_path.strip()):
+            return f"Component '{component_id}' dataPath must be a non-empty string"
+        input_type = props.get("type")
+        if input_type is not None and (not isinstance(input_type, str) or not input_type.strip()):
+            return f"Component '{component_id}' type must be a non-empty string"
     elif component_type == "Image":
         src = props.get("src")
         if src is not None and src:

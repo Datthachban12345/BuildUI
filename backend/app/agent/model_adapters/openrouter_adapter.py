@@ -11,6 +11,7 @@ from .base import LLMResult, ModelAdapter, ProgressCallback
 from ..prompts.apple_designer import AppleDesignerPrompt
 from ..sanitizers import normalize_component_class_name, sanitize_message
 from ..validators.a2ui_validator import ASTRYX_ALLOWED_COMPONENTS, A2UIValidator, ValidationIssue
+from ..validators.a2ui_report import validate_and_report
 from ..generators.polish import polish_create_surface
 from ..research.astryx_cli import AstryxCLIProvider, get_astryx_cli_provider
 from ..research.decision import (
@@ -1437,11 +1438,13 @@ class OpenRouterAdapter(ModelAdapter):
                         candidate = sanitize_message(parsed)
                         if "createSurface" in candidate:
                             candidate = polish_create_surface(candidate)
-                        valid, validation_error = A2UIValidator.validate_message(candidate)
-                        if valid:
+                        report = validate_and_report(candidate, prompt)
+                        if report.valid:
                             return LLMResult(
                                 text=None,
-                                a2ui=candidate,
+                                a2ui=report.candidate,
+                                validation_findings=[finding.as_dict() for finding in report.findings],
+                                normalizations=[record.as_dict() for record in report.normalizations],
                                 provider=self.name,
                                 usage=total_usage or None,
                                 validated=True,
@@ -1453,8 +1456,9 @@ class OpenRouterAdapter(ModelAdapter):
                                     reason=research_reason,
                                 ),
                             )
-                        repair_issue = validation_error if isinstance(validation_error, ValidationIssue) else None
-                        repair_error = f"A2UI validation failed: {validation_error}"
+                        hard_errors = report.hard_errors
+                        repair_issue = None
+                        repair_error = "A2UI validation failed:\n" + json.dumps(hard_errors, ensure_ascii=False)
                         repair_previous_output = _strip_code_fences(raw)
                 else:
                     repair_error = "Model output is not a valid A2UI v1.0 envelope"
@@ -1550,8 +1554,8 @@ def _build_repair_messages(
         f"Your previous response failed host validation with this exact error:\n"
         f"{error}\n\n"
         f"{quota_instruction}\n"
-        "Repair the JSON to fix ONLY this error while preserving all valid ids, existing "
-        "components, and requested user content. Follow the Astryx A2UI v1.0 contract strictly "
+        "Repair the JSON to fix ONLY this error and any other listed hard errors while preserving all valid ids, existing components, and requested user content. "
+        "Do not delete components, children, data, styles, or requested features. Preserve all other valid ids and values. Follow the Astryx A2UI v1.0 contract strictly "
         "(e.g., version='1.0', exactly one of createSurface/updateComponents/updateDataModel "
         "or {\"answer\":\"...\"}, DataTable.props.columns must contain {\"key\": str, \"title\": str} "
         "objects, createSurface must contain visible leaf components). "

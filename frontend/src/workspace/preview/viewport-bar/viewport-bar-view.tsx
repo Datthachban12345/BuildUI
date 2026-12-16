@@ -1,5 +1,5 @@
 import React from 'react';
-import { Monitor, Tablet, Smartphone, ZoomIn, ZoomOut, Maximize2, Undo2, Redo2 } from 'lucide-react';
+import { Monitor, Tablet, Smartphone, ZoomIn, ZoomOut, Maximize2, Undo2, Redo2, Expand, Minimize2 } from 'lucide-react';
 import { ViewportMode } from './viewport-bar-store';
 
 export interface ViewportBarViewProps {
@@ -15,6 +15,8 @@ export interface ViewportBarViewProps {
   onRedo?: () => void;
   canUndo?: boolean;
   canRedo?: boolean;
+  fullscreen: boolean;
+  onToggleFullscreen: () => void;
 }
 
 export const ViewportBarView: React.FC<ViewportBarViewProps> = ({
@@ -30,6 +32,8 @@ export const ViewportBarView: React.FC<ViewportBarViewProps> = ({
   onRedo,
   canUndo = false,
   canRedo = false,
+  fullscreen,
+  onToggleFullscreen,
 }) => {
   return (
     <div className="h-16 px-6 border-b border-zinc-200/80 bg-white/80 backdrop-blur-md flex items-center justify-between z-10 shrink-0">
@@ -81,6 +85,16 @@ export const ViewportBarView: React.FC<ViewportBarViewProps> = ({
           </div>
         </button>
       </div>
+
+      <button
+        type="button"
+        onClick={onToggleFullscreen}
+        title={fullscreen ? 'Thoát toàn màn hình' : 'Mở view toàn màn hình'}
+        aria-label={fullscreen ? 'Thoát toàn màn hình' : 'Mở view toàn màn hình'}
+        className="rounded-full border border-zinc-200/60 bg-zinc-100 p-2 text-zinc-600 transition hover:border-zinc-300 hover:bg-white hover:text-zinc-950"
+      >
+        {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Expand className="h-3.5 w-3.5" />}
+      </button>
 
       {/* Zoom Controls */}
       <div className="flex items-center gap-1.5 text-xs text-zinc-600 bg-zinc-100 px-3 py-1.5 rounded-full border border-zinc-200/60">

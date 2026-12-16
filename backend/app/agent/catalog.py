@@ -54,6 +54,8 @@ def catalog_prompt() -> str:
         "the system prompt's utility whitelist. Spacing values and structural conflicts are validated. "
         "A className utility value does not make that value valid for a semantic prop enum. "
         "Never emit style, CSS declarations, or arbitrary styling fields.\n"
+        f"- Surface CSS may use only these at-rules: {', '.join(DESIGN_CONSTRAINTS['styling'].get('surfaceCssAllowedAtRules', []))}; "
+        "never emit @keyframes, @font-face, @import, or animation definitions.\n"
         + (
             "=== RESPONSIVE OWNERSHIP (the agent decides, the renderer executes) ===\n"
             f"- {responsive.get('description', '')}\n"
@@ -64,10 +66,9 @@ def catalog_prompt() -> str:
             "- Simple category tiles can use 2 columns on mobile when each cell still meets its estimated minimum width; "
             "image + description + actions generally need a single mobile column. Detailed product cards can use 4 columns "
             "on a wide desktop container when the measured cell width fits.\n"
-            f"- A {responsive.get('component', 'Grid')} with {responsive.get('requireMapWhenChildren', 2)} or more children "
-            f"MUST use a {responsive.get('prop', 'cols')} map; a scalar column count is rejected by validation.\n"
-            "- The renderer applies a content-width cap at the actual rendered Grid width, so older payloads also reflow "
-            "when the configured count cannot fit their content.\n"
+            f"- A {responsive.get('component', 'Grid')} with {responsive.get('requireMapWhenChildren', 2)} or more children SHOULD declare a {responsive.get('prop', 'cols')} map. "
+            "A valid scalar is normalized into a constant map and the change is recorded; it is not a validation failure.\n"
+            "- Malformed breakpoint names, non-integer values, or a map without 'base' remain hard errors.\n"
             if responsive
             else ""
         )

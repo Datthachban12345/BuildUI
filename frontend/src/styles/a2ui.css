@@ -56,6 +56,10 @@
   max-width: 100%;
 }
 
+[data-a2ui-component="Grid"] > [data-a2ui-wrapper][data-a2ui-node-component="Card"] {
+  height: 100%;
+}
+
 [data-a2ui-cols-base="1"] { --a2ui-cols-base: 1; }
 [data-a2ui-cols-base="2"] { --a2ui-cols-base: 2; }
 [data-a2ui-cols-base="3"] { --a2ui-cols-base: 3; }
@@ -120,8 +124,43 @@
   white-space: normal;
 }
 
-[data-a2ui-component="Card"] > [data-a2ui-wrapper] {
+[data-a2ui-component="Card"] > [data-a2ui-card-body] {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
   width: 100%;
+  gap: 0.75rem;
+}
+
+[data-a2ui-component="Card"] > [data-a2ui-wrapper],
+[data-a2ui-card-body] > [data-a2ui-wrapper] {
+  width: 100%;
+}
+
+/* Keep top/middle content aligned across sibling cards while pinning only a
+   trailing action Button (or action Row) to the bottom edge. */
+[data-a2ui-card-body] > [data-a2ui-wrapper][data-a2ui-node-component="Button"]:last-child,
+[data-a2ui-card-body] > [data-a2ui-wrapper][data-a2ui-node-component="Row"]:last-child {
+  margin-top: auto;
+  padding-top: 0.5rem;
+}
+
+/* Also support Cards whose children are grouped inside a single Column node. */
+[data-a2ui-card-body] > [data-a2ui-wrapper][data-a2ui-node-component="Column"]:only-child {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+}
+
+[data-a2ui-card-body] > [data-a2ui-wrapper][data-a2ui-node-component="Column"]:only-child > [data-a2ui-component="Column"] {
+  flex: 1 1 0%;
+  height: 100%;
+}
+
+[data-a2ui-card-body] > [data-a2ui-wrapper][data-a2ui-node-component="Column"]:only-child > [data-a2ui-component="Column"][data-a2ui-justify="start"] > [data-a2ui-wrapper][data-a2ui-node-component="Button"]:last-child,
+[data-a2ui-card-body] > [data-a2ui-wrapper][data-a2ui-node-component="Column"]:only-child > [data-a2ui-component="Column"][data-a2ui-justify="start"] > [data-a2ui-wrapper][data-a2ui-node-component="Row"]:last-child {
+  margin-top: auto;
+  padding-top: 0.5rem;
 }
 
 [data-a2ui-component="Button"] {

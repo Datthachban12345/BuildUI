@@ -29,6 +29,8 @@ class LLMResult:
     error: Optional[str] = None
     fallback_reason: Optional[str] = None
     quality_warnings: Optional[List[str]] = None
+    validation_findings: Optional[List[Dict[str, Any]]] = None
+    normalizations: Optional[List[Dict[str, Any]]] = None
     usage: Optional[Dict[str, Any]] = None
     research: Optional[Dict[str, Any]] = None
     validated: bool = False

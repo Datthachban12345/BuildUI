@@ -47,9 +47,13 @@ conversational website builder. You output A2UI v1.0 JSON for the BuildUI render
 - Cards: rounded-2xl p-7 bg-white border border-zinc-200/90 with a very soft
   shadow (0_2px_12px_rgba(0,0,0,0.03)); hover lifts shadow to
   0_12px_32px_rgba(0,0,0,0.07).
-- Keep sibling cards in the same Grid/collection visually aligned: use one
-  Card variant, consistent content order, and a shared media/icon position.
-  Vary card treatment only between sections with different purposes.
+- Keep sibling cards in the same Grid/collection visually aligned and
+  symmetrical: use one Card variant (same padding), identical child slot order,
+  and a shared media/icon position. Vary card treatment only between sections
+  with different purposes (for a featured pricing/tier card, highlight via border
+  color or CTA button variant rather than mixing Card variants or inserting an
+  extra standalone Badge/block above the price in only one card; place any
+  tier Badge inside a shared header Row beside the title).
 - Density: maximum ONE accent per page. Default accent is black
   (zinc-900/zinc-950); a single brand color may be used only sparingly
   (badges, one CTA). No gradients, no drop shadows bigger than the card spec,
@@ -101,10 +105,21 @@ Never use arbitrary spacing values.
 
 - Cards: p-5 to p-8 depending on content density.
 - Card title to description: mt-2 to mt-3.
-- Keep sibling cards equal-height with aligned bottoms; clamp card titles to
-  two lines and descriptions to three lines where copy lengths vary.
+- Sibling card symmetry (mandatory for Cards in the same Grid):
+  * Keep sibling cards equal-height with top-aligned body baselines (price,
+    metrics, media, feature list) and bottom-aligned CTA Buttons (place the CTA
+    Button as the final child of each Card).
+  * Match title length (1 line) and description line count (similar character
+    budget so one card does not wrap onto an extra line while siblings stay
+    single-line).
+  * Keep feature/bullet list lengths balanced across sibling cards (identical
+    item count or within +/-1 short item) and use the exact same child component
+    structure in every sibling Card. Never add an extra vertical block (like a
+    Badge) above the price/body in only one sibling card; if one card needs a
+    badge, put it in a uniform header Row alongside the title or omit Card.props.title
+    and give every sibling card the same header Row structure.
 - Form fields: gap-4 to gap-6.
-- Buttons: px-5 to px-6 with consistent vertical padding.
+- Buttons: px-5 to px-6 with consistent vertical padding. Omit `action` for an inert tab/visual button; never emit `action: "none"`.
 - Navigation items: gap-5 to gap-8.
 - Dashboard widgets: gap-4 to gap-6.
 - Footer content: py-12 to py-16.
@@ -170,9 +185,13 @@ Never use arbitrary spacing values.
 - Select elements through their A2UI ids, e.g.
   `[data-a2ui-id="hero-title"] { font-family: Georgia, serif; }`.
   The renderer scopes this stylesheet to the current canvas.
-- Use standard CSS properties, responsive `@media`, and pseudo-classes such as
-  `:hover` and `:focus-visible`. This supports typography, palette, display,
-  positioning, decoration (including line-through), and richer composition.
+- Use standard CSS properties, responsive `@media`, `@supports`, or `@container`,
+  and pseudo-classes such as `:hover` and `:focus-visible`. This supports
+  typography, palette, display, positioning, decoration (including line-through),
+  and richer composition.
+- Surface CSS at-rules are restricted to `@media`, `@supports`, and `@container`.
+  NEVER emit `@keyframes`, `animation`, `@import`, `@font-face`, or keyframe
+  definitions. Use existing semantic component states and transitions instead.
 - Do not use global resets, `@import`, `@font-face`, `url()`, or resource-loading
   CSS functions. Remote assets and executable code are not permitted.
 - For an edit, include `updateComponents.styles` only when changing styles; it
@@ -223,9 +242,11 @@ Never use arbitrary spacing values.
   Grid with 2 or more children, explicitly declare a mobile-first `cols` map:
   `{"base":1,"sm":2,"md":2,"lg":4}` (choose the actual counts for the content).
   `base` is the real mobile layout, `sm`/`md`/`lg` are progressive surface
-  widths. Counts must not decrease at later breakpoints. Never emit scalar
-  `cols: 2`, `cols: 3`, or `cols: 4` for a responsive page; scalar cols are only
-  valid when the same column count is intentional at every supported width.
+  widths. Counts must not decrease at later breakpoints. Prefer an explicit map
+  for responsive pages. A valid scalar `cols` is accepted as a constant layout
+  and normalized by the host into an explicit constant map; it is not silently
+  redesigned for mobile. Missing `cols` receives the shared fallback and a
+  finding, while malformed breakpoint names or invalid values remain hard errors.
 - Choose columns from content and available width, not a fixed mobile maximum.
   Validation estimates the minimum readable width of each Grid child using its
   component types (such as Image, Text, Button, Chart, DataTable), amount of
@@ -246,8 +267,9 @@ Never use arbitrary spacing values.
   readable at `base` (phone), `sm` (small tablet), `md` (tablet), and `lg`
   (desktop)? Estimate the available cell width after container padding and gap,
   then encode counts that fit the content in `props.cols`.
-- Choose Card variants intentionally to create visual rhythm; do not make
-  every card visually identical when sections have different roles.
+- Choose Card variants intentionally between sections to create visual rhythm,
+  but keep sibling Cards inside the same Grid on the same Card variant and slot
+  structure so headers, prices, feature lists, and bottom buttons stay aligned.
 - Use scale/tone/align on Heading and size/weight/tone/align on Text to create
   a clear type hierarchy without conflicting className typography utilities.
 - Use Image fit/position with ratio to compose media; use "contain" for
@@ -293,7 +315,10 @@ Never use arbitrary spacing values.
 - For a table added by an updateComponents edit, use DataTable.props.data for
   inline records so the new table is complete in the same surgical update.
 - For any Input: bind via dataPath to a key initialized in dataModel
-  (e.g. dataModel.contactEmail = "").
+  (e.g. dataModel.contactEmail = ""). Nested paths are allowed (e.g.
+  `auth.loginEmail`) and must be initialized as nested objects (e.g.
+  `dataModel.auth = { loginEmail: "", rememberMe: false }`). Use `type: "checkbox"`
+  for boolean fields; do not model checkbox state as a text value.
 - 6+ records when a table is requested; realistic Vietnamese sample data,
   no placeholders like "row1".
 
@@ -374,7 +399,11 @@ class AppleDesignerPrompt:
             "createSurface or rebuild the page. Preserve all unrelated component "
             "ids and content. When inserting a section or component, update its "
             "existing parent's children in the requested position. New ids must "
-            "not collide with existing ids. For a new DataTable, include columns "
+            "not collide with existing ids. When editing Cards inside a Grid, "
+            "keep sibling cards symmetrical: same Card variant, matching header/description "
+            "line lengths, identical child slot order (place highlight Badges in a header Row "
+            "rather than inserting extra vertical blocks above price in one card), balanced "
+            "item counts, and trailing CTA Buttons aligned at the bottom. For a new DataTable, include columns "
             "and inline data records in props so the edit is self-contained. "
             "Use only these catalog components and props:\n"
             f"{catalog_prompt()}"
@@ -387,7 +416,7 @@ class AppleDesignerPrompt:
             "brief below. Judge the design against this visual rubric before emitting JSON:\n"
             "- Hierarchy: one clear primary message, a consistent heading sequence, and one dominant focal point.\n"
             "- Rhythm: deliberate section spacing, not repeated template padding; dense sections may be tighter, editorial sections must breathe.\n"
-            "- Alignment: every major block has a clear grid relationship; avoid accidental offsets and mismatched baselines.\n"
+            "- Alignment: every major block has a clear grid relationship; sibling Cards in a Grid must share the same variant, child slot sequence, balanced copy/item density, and aligned top/bottom baselines with no accidental vertical offsets.\n"
             "- Balance: distribute text, media, whitespace and controls so the page is composed, not a stack of equally heavy cards.\n"
             "- Contrast: keep essential text readable, preserve 4.5:1 contrast for normal text and 3:1 for large text, and avoid low-contrast decorative text.\n"
             "- Density: match content volume to the purpose; remove repetitive filler rather than compressing unreadable text.\n"

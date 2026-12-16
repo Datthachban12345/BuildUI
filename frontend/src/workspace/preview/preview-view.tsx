@@ -5,7 +5,7 @@ import { Sparkles } from 'lucide-react';
 import { ViewportBarView } from './viewport-bar/viewport-bar-view';
 import { usePreviewStore } from './preview-store';
 import { assessVisualQuality, VisualQualityReport } from '../../a2ui/renderer/visual-quality';
-import type { VisualQualityPayload } from '../../../services/agent-api';
+import type { VisualQualityPayload } from '../../services/agent-api';
 
 export interface PreviewViewProps {
   surface: SurfaceState | null;
@@ -13,12 +13,15 @@ export interface PreviewViewProps {
   onSelectComponent: (id: ComponentId | null) => void;
   onAction?: (actionName: string, payload?: any, componentId?: string) => void;
   onUpdateDataModel?: (path: string, value: any) => void;
+  activeModalId?: string | null;
   isGenerating: boolean;
   onUndo?: () => void;
   onRedo?: () => void;
   canUndo?: boolean;
   canRedo?: boolean;
   onVisualQualityChange?: (quality: VisualQualityPayload) => void;
+  fullscreen: boolean;
+  onToggleFullscreen: () => void;
 }
 
 export const PreviewView: React.FC<PreviewViewProps> = ({
@@ -27,12 +30,15 @@ export const PreviewView: React.FC<PreviewViewProps> = ({
   onSelectComponent,
   onAction,
   onUpdateDataModel,
+  activeModalId,
   isGenerating,
   onUndo,
   onRedo,
   canUndo,
   canRedo,
   onVisualQualityChange,
+  fullscreen,
+  onToggleFullscreen,
 }) => {
   const artboardRef = React.useRef<HTMLDivElement>(null);
   const [quality, setQuality] = React.useState<VisualQualityReport | null>(null);
@@ -67,7 +73,12 @@ export const PreviewView: React.FC<PreviewViewProps> = ({
   }, [surface, viewport, zoom, runQualityCheck]);
 
   return (
-    <main className="flex-1 flex flex-col h-full bg-[#f5f5f7] overflow-hidden select-none">
+    <main
+      className={fullscreen
+        ? 'fixed inset-0 z-[100] flex h-screen w-screen flex-col overflow-hidden bg-white select-none'
+        : 'flex-1 flex flex-col h-full bg-[#f5f5f7] overflow-hidden select-none'}
+      data-a2ui-presentation={fullscreen ? 'true' : 'false'}
+    >
       {/* Top Canvas Bar */}
       <ViewportBarView
         title={surface ? surface.title : 'Live Preview Canvas'}
@@ -82,10 +93,14 @@ export const PreviewView: React.FC<PreviewViewProps> = ({
         onRedo={onRedo}
         canUndo={canUndo}
         canRedo={canRedo}
+        fullscreen={fullscreen}
+        onToggleFullscreen={onToggleFullscreen}
       />
 
       {/* Canvas Viewport Scroll Area */}
-      <div className="relative flex-1 overflow-auto p-10 flex items-start justify-center">
+      <div className={fullscreen
+        ? 'relative flex-1 overflow-auto bg-white'
+        : 'relative flex-1 overflow-auto p-10 flex items-start justify-center'}>
         {surface && (
           <div className="fixed bottom-5 right-5 z-30 flex flex-col items-end gap-2">
             {qualityOpen && quality && (
@@ -161,19 +176,22 @@ export const PreviewView: React.FC<PreviewViewProps> = ({
           /* Live Interactive Surface Artboard - Apple floating display */
           <div
             ref={artboardRef}
-            className={`w-full ${viewportWidths[viewport]} bg-white border border-zinc-200/90 rounded-3xl shadow-[0_24px_70px_rgba(0,0,0,0.08)] overflow-hidden transition-all duration-300`}
-            style={{
+            className={fullscreen
+              ? 'min-h-full w-full overflow-hidden bg-white'
+              : `w-full ${viewportWidths[viewport]} bg-white border border-zinc-200/90 rounded-3xl shadow-[0_24px_70px_rgba(0,0,0,0.08)] overflow-hidden transition-all duration-300`}
+            style={fullscreen ? undefined : {
               transform: `scale(${zoom})`,
               transformOrigin: 'top center',
             }}
           >
-            <div className="min-h-[720px] p-2 bg-white">
+            <div className={fullscreen ? 'min-h-full w-full bg-white' : 'min-h-[720px] p-2 bg-white'}>
               <A2UIRendererView
                 surface={surface}
                 selectedId={selectedId}
                 onSelectComponent={onSelectComponent}
                 onAction={onAction}
                 onUpdateDataModel={onUpdateDataModel}
+                activeModalId={activeModalId}
                 isGenerating={isGenerating}
               />
             </div>

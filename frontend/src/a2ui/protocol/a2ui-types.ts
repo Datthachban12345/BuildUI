@@ -32,7 +32,7 @@ export interface A2UIComponentProps extends Record<string, any> {
   title?: string;
   description?: string;
   text?: string;
-  action?: "navigate" | "submit_form" | "open_modal" | "scroll_to";
+  action?: "navigate" | "submit_form" | "open_modal" | "close_modal" | "scroll_to";
   actionPayload?: Record<string, any>;
   scale?: "sm" | "md" | "lg" | "xl" | "display";
   size?: "xs" | "sm" | "base" | "md" | "lg" | "xl";

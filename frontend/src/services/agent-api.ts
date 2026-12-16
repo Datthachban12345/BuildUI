@@ -8,11 +8,21 @@ export type StreamEvent =
   | { type: 'a2ui'; payload: A2UIMessage }
   | { type: 'console'; payload: ConsoleEventPayload }
   | { type: 'metrics'; payload: MetricsPayload }
+  | { type: 'validation'; payload: ValidationStatusPayload }
   | { type: string; payload: unknown };
+
+export interface ValidationStatusPayload {
+  status: 'invalid' | 'normalized' | 'rendered_with_findings' | 'valid';
+  hardErrors?: Array<Record<string, unknown>>;
+  findings?: Array<Record<string, unknown>>;
+  normalizations?: Array<Record<string, unknown>>;
+}
 
 export interface MetricsPayload {
   provider?: string;
   usage?: Record<string, number>;
+  validation_findings?: Array<Record<string, unknown>>;
+  normalizations?: Array<Record<string, unknown>>;
   first_a2ui_ms?: number;
   estimated_tokens?: number;
 }

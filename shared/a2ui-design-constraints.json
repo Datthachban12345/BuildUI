@@ -5,7 +5,8 @@
   "quota": {"maxComponentsPerSurface": 200},
   "styling": {
     "modelFacing": "semantic-props-plus-className",
-    "forbiddenProps": ["style"]
+    "forbiddenProps": ["style"],
+    "surfaceCssAllowedAtRules": ["media", "supports", "container"]
   },
   "breakpoints": ["base", "sm", "md", "lg"],
   "responsive": {
@@ -16,6 +17,10 @@
     "minColumns": 1,
     "maxColumns": 4,
     "requireMapWhenChildren": 2,
+    "normalization": {
+      "scalarCols": "expand-to-constant-map",
+      "missingColsFallback": {"base": 1, "sm": 2, "lg": 3}
+    },
     "layoutFit": {
       "breakpointMinWidthsPx": {"base": 0, "sm": 640, "md": 768, "lg": 1024},
       "referenceSurfaceWidthsPx": {"base": 390, "sm": 640, "md": 768, "lg": 1280},

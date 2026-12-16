@@ -2155,6 +2155,86 @@ def test_one_turn_prompt_includes_scope_boundary_and_strict_contracts():
     assert "footer must always be the final top-level section" in system_prompt
     assert "never leave default dark text on a dark" in system_prompt
     assert "background" in system_prompt
+    assert "Sibling card symmetry" in system_prompt
+    assert "keep sibling cards symmetrical" in AppleDesignerPrompt.edit_system()
     assert "ROLE & SCOPE BOUNDARY" in user_prompt
+
+
+def test_design_validator_flags_asymmetric_sibling_cards_and_accepts_symmetric_cards():
+    asymmetric = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "pricing-asym",
+            "components": [
+                {"id": "root", "component": "Container", "children": ["pricing"]},
+                {"id": "pricing", "component": "Container", "props": {"className": "py-16"}, "children": ["pricing-grid"]},
+                {"id": "pricing-grid", "component": "Grid", "props": {"cols": {"base": 1, "lg": 3}}, "children": ["plan-1", "plan-2"]},
+                {
+                    "id": "plan-1",
+                    "component": "Card",
+                    "props": {"title": "Cơ bản", "description": "Gói khởi đầu", "variant": "outline"},
+                    "children": ["p1-price", "p1-f1"],
+                },
+                {"id": "p1-price", "component": "Text", "props": {"text": "2.500.000đ"}},
+                {"id": "p1-f1", "component": "Text", "props": {"text": "✓ 1 concept"}},
+                {
+                    "id": "plan-2",
+                    "component": "Card",
+                    "props": {
+                        "title": "Tiêu chuẩn",
+                        "description": "Phổ biến nhất dành cho gia đình, thương hiệu cá nhân và doanh nghiệp nhỏ",
+                        "variant": "elevated",
+                    },
+                    "children": ["p2-badge", "p2-price", "p2-f1", "p2-f2", "p2-f3", "p2-cta"],
+                },
+                {"id": "p2-badge", "component": "Badge", "props": {"label": "Phổ biến nhất"}},
+                {"id": "p2-price", "component": "Text", "props": {"text": "4.500.000đ"}},
+                {"id": "p2-f1", "component": "Text", "props": {"text": "✓ 2 concept"}},
+                {"id": "p2-f2", "component": "Text", "props": {"text": "✓ 4 giờ chụp"}},
+                {"id": "p2-f3", "component": "Text", "props": {"text": "✓ Album in"}},
+                {"id": "p2-cta", "component": "Button", "props": {"label": "Đặt lịch"}},
+            ],
+        },
+    }
+    issues = assess_design_quality(asymmetric, "Tạo bảng giá")
+    joined = "\n".join(issues)
+    assert "variants with matching padding" in joined
+    assert "description lengths" in joined
+    assert "trailing Button" in joined
+    assert "Badge child slots" in joined
+    assert "child item counts" in joined
+
+    symmetric = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "pricing-sym",
+            "components": [
+                {"id": "root", "component": "Container", "children": ["pricing"]},
+                {"id": "pricing", "component": "Container", "props": {"className": "py-16"}, "children": ["pricing-grid"]},
+                {"id": "pricing-grid", "component": "Grid", "props": {"cols": {"base": 1, "lg": 2}}, "children": ["plan-1", "plan-2"]},
+                {
+                    "id": "plan-1",
+                    "component": "Card",
+                    "props": {"title": "Cơ bản", "description": "Phù hợp cá nhân và cặp đôi", "variant": "default"},
+                    "children": ["p1-price", "p1-f1", "p1-f2", "p1-cta"],
+                },
+                {"id": "p1-price", "component": "Text", "props": {"text": "2.500.000đ"}},
+                {"id": "p1-f1", "component": "Text", "props": {"text": "✓ 1 concept"}},
+                {"id": "p1-f2", "component": "Text", "props": {"text": "✓ 2 giờ chụp"}},
+                {"id": "p1-cta", "component": "Button", "props": {"label": "Đặt lịch", "variant": "outline"}},
+                {
+                    "id": "plan-2",
+                    "component": "Card",
+                    "props": {"title": "Tiêu chuẩn", "description": "Phù hợp gia đình và nhóm nhỏ", "variant": "elevated"},
+                    "children": ["p2-price", "p2-f1", "p2-f2", "p2-cta"],
+                },
+                {"id": "p2-price", "component": "Text", "props": {"text": "4.500.000đ"}},
+                {"id": "p2-f1", "component": "Text", "props": {"text": "✓ 2 concept"}},
+                {"id": "p2-f2", "component": "Text", "props": {"text": "✓ 4 giờ chụp"}},
+                {"id": "p2-cta", "component": "Button", "props": {"label": "Đặt lịch", "variant": "primary"}},
+            ],
+        },
+    }
+    assert assess_design_quality(symmetric, "Tạo bảng giá") == []
 
 

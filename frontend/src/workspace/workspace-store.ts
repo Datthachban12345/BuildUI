@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import { SurfaceState, ComponentId, A2UIComponentNode, A2UIMessage } from '../a2ui/protocol/a2ui-types';
 import { A2UIRuntime } from '../a2ui/runtime/a2ui-runtime';
 import { ChatMessage } from './chat/chat-store';
-import type { ConsoleEventPayload, MetricsPayload, StreamChunk } from '../services/agent-api';
+import type { ConsoleEventPayload, MetricsPayload, StreamChunk, ValidationStatusPayload } from '../services/agent-api';
 import type { VisualQualityPayload } from '../services/agent-api';
 
 export type { ChatMessage } from './chat/chat-store';
@@ -23,6 +23,7 @@ function normalizeChunk(chunk: StreamChunk): {
   message?: A2UIMessage;
   console?: ConsoleEventPayload;
   metrics?: MetricsPayload;
+  validation?: ValidationStatusPayload;
 } {
   if ('type' in chunk) {
     if (chunk.type === 'text' && typeof chunk.payload === 'string') return { text: chunk.payload };
@@ -30,6 +31,7 @@ function normalizeChunk(chunk: StreamChunk): {
     if (chunk.type === 'a2ui') return { message: chunk.payload as A2UIMessage };
     if (chunk.type === 'console' && isConsoleEventPayload(chunk.payload)) return { console: chunk.payload };
     if (chunk.type === 'metrics' && isMetricsPayload(chunk.payload)) return { metrics: chunk.payload };
+    if (chunk.type === 'validation' && isValidationPayload(chunk.payload)) return { validation: chunk.payload };
     return {};
   }
   const legacy = chunk as { text?: string; steps?: string[]; message?: A2UIMessage };
@@ -42,6 +44,12 @@ function normalizeChunk(chunk: StreamChunk): {
 
 function isMetricsPayload(value: unknown): value is MetricsPayload {
   return Boolean(value && typeof value === 'object');
+}
+
+function isValidationPayload(value: unknown): value is ValidationStatusPayload {
+  if (!value || typeof value !== 'object') return false;
+  const status = (value as { status?: unknown }).status;
+  return ['invalid', 'normalized', 'rendered_with_findings', 'valid'].includes(String(status));
 }
 
 function isConsoleEventPayload(value: unknown): value is ConsoleEventPayload {
@@ -57,6 +65,7 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
   const [surface, setSurface] = useState<SurfaceState | null>(null);
   const [visualQuality, setVisualQuality] = useState<VisualQualityPayload | null>(null);
   const [selectedId, setSelectedId] = useState<ComponentId | null>(null);
+  const [activeModalId, setActiveModalId] = useState<ComponentId | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [undoStack, setUndoStack] = useState<SurfaceState[]>([]);
@@ -67,20 +76,20 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
     value ? JSON.parse(JSON.stringify(value)) as SurfaceState : null,
   []);
 
-  const commitSurface = useCallback((nextSurface: SurfaceState | null) => {
+  const commitSurface = useCallback((nextSurface: SurfaceState | null, recordHistory = true) => {
     const current = surfaceRef.current;
     if (JSON.stringify(current) === JSON.stringify(nextSurface)) return;
-    if (current) {
+    if (current && recordHistory) {
       setUndoStack((stack) => [...stack.slice(-49), cloneSurface(current)!]);
     }
-    setRedoStack([]);
+    if (recordHistory) setRedoStack([]);
     surfaceRef.current = nextSurface;
     setSurface(nextSurface);
   }, [cloneSurface]);
 
-  const applyA2UIMessage = useCallback((message: A2UIMessage) => {
+  const applyA2UIMessage = useCallback((message: A2UIMessage, recordHistory = true) => {
     const nextSurface = A2UIRuntime.processMessage(message, surfaceRef.current);
-    if (nextSurface !== surfaceRef.current) commitSurface(nextSurface);
+    if (nextSurface !== surfaceRef.current) commitSurface(nextSurface, recordHistory);
   }, [commitSurface]);
 
   const undo = useCallback(() => {
@@ -180,6 +189,21 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
               )
             );
           }
+          if (chunk.validation) {
+            const statusLabels = {
+              invalid: 'Candidate không hợp lệ; canvas cũ được giữ nguyên.',
+              normalized: 'Candidate đã được normalize an toàn trước khi render.',
+              rendered_with_findings: 'Surface đã render nhưng còn findings thiết kế/layout.',
+              valid: 'Candidate hợp lệ và đã render.',
+            } as const;
+            setMessages((prev) => prev.map((m) => m.id === agentMsgId
+              ? { ...m, console: [...(m.console || []), {
+                  level: chunk.validation!.status === 'invalid' ? 'error' : chunk.validation!.status === 'rendered_with_findings' ? 'warning' : 'info',
+                  message: statusLabels[chunk.validation!.status],
+                  data: chunk.validation,
+                }] }
+              : m));
+          }
           if (chunk.metrics) {
             const metrics = chunk.metrics;
             const message = [
@@ -245,7 +269,9 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
         operation: 'set',
       },
     };
-    applyA2UIMessage(msg);
+    // Keystrokes and checkbox changes are data edits, not structural edits;
+    // keep undo focused on canvas changes rather than creating one entry per key.
+    applyA2UIMessage(msg, false);
   }, [surface, applyA2UIMessage]);
 
   // 4. Load fixture test
@@ -274,6 +300,8 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
     setVisualQuality,
     selectedId,
     setSelectedId,
+    activeModalId,
+    setActiveModalId,
     messages,
     isGenerating,
     handleSendMessage,

@@ -14,6 +14,7 @@ interface AstryxComponentProps {
   dataModel: Record<string, any>;
   onAction?: (actionName: string, payload?: any, componentId?: string) => void;
   onUpdateDataModel?: (path: string, value: any) => void;
+  activeModalId?: string | null;
   gridMinimumWidths?: { mobile: number; wide: number };
 }
 
@@ -97,6 +98,7 @@ export const AstryxColumn: React.FC<AstryxComponentProps> = ({ node, children })
         gapMap[node.props?.gap || 'md'] || 'gap-4',
       )}
       data-a2ui-component="Column"
+      data-a2ui-justify={node.props?.justify || 'start'}
       data-a2ui-id={node.id}
     >
       {children}
@@ -353,7 +355,7 @@ export const AstryxButton: React.FC<AstryxComponentProps> = ({ node, onAction })
   );
 };
 
-export const AstryxCard: React.FC<AstryxComponentProps> = ({ node, children }) => {
+export const AstryxCard: React.FC<AstryxComponentProps> = ({ node, children, activeModalId }) => {
   const variants: Record<string, string> = {
     default: 'rounded-2xl p-7 border border-zinc-200/90 bg-white shadow-sm hover:shadow-lg transition-all duration-300',
     soft: 'rounded-2xl p-6 border border-zinc-100 bg-zinc-50',
@@ -361,9 +363,13 @@ export const AstryxCard: React.FC<AstryxComponentProps> = ({ node, children }) =
     elevated: 'rounded-2xl p-7 border border-zinc-200 bg-white shadow-md hover:shadow-xl transition-shadow duration-300',
   };
   const variant = node.props?.variant || 'default';
+  const isModal = typeof node.props?.className === 'string' && /(?:^|\s)fixed(?:\s|$)/.test(node.props.className);
+  const modalVisibility = isModal
+    ? activeModalId === node.id ? 'flex' : 'hidden'
+    : '';
   return (
     <div
-      className={componentClasses(node, 'h-full flex min-w-0 flex-col', variants[variant] || variants.default)}
+      className={componentClasses(node, 'h-full flex min-w-0 flex-col', variants[variant] || variants.default, modalVisibility)}
       data-a2ui-component="Card"
       data-a2ui-id={node.id}
     >
@@ -373,8 +379,8 @@ export const AstryxCard: React.FC<AstryxComponentProps> = ({ node, children }) =
       {node.props?.description && (
         <p className="mb-4 line-clamp-3 text-sm font-normal leading-relaxed text-zinc-600">{node.props.description}</p>
       )}
-      {children && (
-        <div className="mt-auto flex min-h-12 w-full flex-col justify-end">
+      {React.Children.count(children) > 0 && (
+        <div data-a2ui-card-body="" className="flex w-full flex-1 flex-col gap-3">
           {children}
         </div>
       )}
@@ -399,22 +405,36 @@ export const AstryxBadge: React.FC<AstryxComponentProps> = ({ node }) => {
   );
 };
 
+function readDataPath(dataModel: Record<string, any>, path: unknown): any {
+  if (typeof path !== 'string' || !path) return undefined;
+  return path
+    .replace(/^\//, '')
+    .split(/[./]/)
+    .filter(Boolean)
+    .reduce((current, key) => current?.[key], dataModel);
+}
+
 export const AstryxInput: React.FC<AstryxComponentProps> = ({ node, dataModel, onUpdateDataModel }) => {
-  const [val, setVal] = React.useState('');
+  const inputType = typeof node.props?.type === 'string' ? node.props.type : 'text';
   const dataPath = node.props?.dataPath;
+  const modelValue = readDataPath(dataModel, dataPath);
+  const [localValue, setLocalValue] = React.useState<string | number | boolean>('');
+  const isCheckbox = inputType === 'checkbox';
+  const value = modelValue === undefined ? localValue : modelValue;
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const next = e.target.value;
-    setVal(next);
-    if (dataPath && onUpdateDataModel) {
+    const next = isCheckbox ? e.target.checked : e.target.value;
+    setLocalValue(next);
+    if (typeof dataPath === 'string' && dataPath && onUpdateDataModel) {
       onUpdateDataModel(dataPath, next);
     }
   };
 
   return (
     <input
-      type={node.props?.type || 'text'}
-      value={dataPath ? dataModel[dataPath] ?? val : val}
+      type={inputType}
+      checked={isCheckbox ? Boolean(value) : undefined}
+      value={isCheckbox ? undefined : String(value ?? '')}
       onChange={handleChange}
       placeholder={node.props?.placeholder || ''}
       className={componentClasses(node, 'w-full bg-zinc-50 border border-zinc-200 focus:border-zinc-400 focus:bg-white focus:ring-4 focus:ring-zinc-100 rounded-xl px-4 py-3 text-sm text-zinc-900 placeholder-zinc-400 outline-none transition duration-200')}

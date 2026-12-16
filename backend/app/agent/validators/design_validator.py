@@ -24,6 +24,86 @@ def _descendants(root_id: str, components: Dict[str, Dict[str, Any]]) -> List[Di
     return result
 
 
+def _assess_card_grid_symmetry(
+    grid_id: str,
+    child_nodes: List[Dict[str, Any]],
+    nodes: Dict[str, Dict[str, Any]],
+) -> List[str]:
+    """Check that sibling Cards in the same Grid keep matching baselines and density."""
+    cards = [node for node in child_nodes if node.get("component") == "Card"]
+    if len(cards) < 2:
+        return []
+
+    issues: List[str] = []
+    compact_variants = {"soft", "outline"}
+    has_compact = any(
+        ((card.get("props") or {}).get("variant") or "default") in compact_variants
+        for card in cards
+    )
+    has_standard = any(
+        ((card.get("props") or {}).get("variant") or "default") not in compact_variants
+        for card in cards
+    )
+    if has_compact and has_standard:
+        issues.append(
+            f"Keep sibling Cards in Grid '{grid_id}' on variants with matching padding "
+            "(avoid mixing soft/outline with default/elevated)."
+        )
+
+    desc_lengths = [
+        len(str((card.get("props") or {}).get("description") or "").strip())
+        for card in cards
+    ]
+    min_desc, max_desc = min(desc_lengths), max(desc_lengths)
+    if (min_desc == 0 and max_desc >= 25) or (
+        min_desc > 0 and max_desc - min_desc >= 35 and max_desc >= min_desc * 2
+    ):
+        issues.append(
+            f"Balance description lengths across sibling Cards in Grid '{grid_id}' "
+            "so card headers wrap to the same height."
+        )
+
+    card_children = [
+        [
+            nodes[cid]
+            for cid in card.get("children", [])
+            if isinstance(cid, str) and cid in nodes
+        ]
+        for card in cards
+    ]
+    if any(card_children):
+        trailing_buttons = {
+            bool(children) and children[-1].get("component") == "Button"
+            for children in card_children
+        }
+        if len(trailing_buttons) > 1:
+            issues.append(
+                f"Give all sibling Cards in Grid '{grid_id}' a consistent trailing Button "
+                "slot so card bottoms align."
+            )
+
+        for slot_type in ("Badge", "Image"):
+            has_slot = {
+                any(child.get("component") == slot_type for child in children)
+                for children in card_children
+            }
+            if len(has_slot) > 1:
+                issues.append(
+                    f"Keep direct {slot_type} child slots consistent across sibling Cards "
+                    f"in Grid '{grid_id}' so card body baselines stay aligned."
+                )
+
+        child_counts = [len(children) for children in card_children]
+        min_count, max_count = min(child_counts), max(child_counts)
+        if max_count >= 4 and max_count - min_count >= 3:
+            issues.append(
+                f"Balance child item counts across sibling Cards in Grid '{grid_id}' "
+                f"({min_count} vs {max_count} items) to keep sibling cards symmetrical."
+            )
+
+    return issues
+
+
 def assess_design_quality(message: Dict[str, Any], prompt: str) -> List[str]:
     """Return actionable composition issues without mutating valid A2UI."""
     surface = message.get("createSurface")
@@ -98,6 +178,13 @@ def assess_design_quality(message: Dict[str, Any], prompt: str) -> List[str]:
         columns = (node.get("props") or {}).get("cols", 3)
         if len(children) >= 3 and columns == 1:
             issues.append(f"Use a responsive multi-column Grid for '{node.get('id')}'.")
+        issues.extend(
+            _assess_card_grid_symmetry(
+                str(node.get("id") or ""),
+                [nodes[child] for child in children],
+                nodes,
+            )
+        )
 
     issues.extend(assess_required_feature_issues(message, prompt))
     return issues

@@ -23,10 +23,22 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   onSurfaceAction,
 }) => {
   const [previewFullscreen, setPreviewFullscreen] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!previewFullscreen) return undefined;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPreviewFullscreen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [previewFullscreen]);
+
   const {
     surface,
     selectedId,
     setSelectedId,
+    activeModalId,
+    setActiveModalId,
     setVisualQuality,
     messages,
     isGenerating,
@@ -74,24 +86,39 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       return;
     }
 
+    if (actionName === 'open_modal') {
+      const modalId = typeof payload?.modalId === 'string' ? payload.modalId : undefined;
+      if (modalId && surface?.components[modalId]) {
+        setActiveModalId(modalId);
+        return;
+      }
+      console.warn(`[A2UI] Modal target "${modalId || ''}" was not found.`);
+      return;
+    }
+
+    if (actionName === 'close_modal') {
+      setActiveModalId(null);
+      return;
+    }
+
     if (onSurfaceAction) {
       onSurfaceAction(actionName, payload, componentId || '');
       return;
     }
     console.warn(`[A2UI] No host handler is registered for action "${actionName}".`);
-  }, [onSurfaceAction]);
+  }, [onSurfaceAction, setActiveModalId, surface]);
 
   return (
     <div className="flex w-screen h-screen overflow-hidden bg-[#f5f5f7] text-zinc-900 font-sans">
       {/* Chat remains mounted so its conversation state survives fullscreen mode. */}
-      {!previewFullscreen && (
+      <div className={previewFullscreen ? 'hidden' : 'contents'}>
         <ChatView
           messages={messages}
           onSendMessage={handleSendMessage}
           isGenerating={isGenerating}
           onLoadFixture={handleLoadFixture}
         />
-      )}
+      </div>
 
       {/* Live Canvas Artboard */}
       <PreviewView
@@ -102,6 +129,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         onSelectComponent={setSelectedId}
         onAction={handleSurfaceAction}
         onUpdateDataModel={handleUpdateDataModel}
+        activeModalId={activeModalId}
         isGenerating={isGenerating}
         onUndo={undo}
         onRedo={redo}
