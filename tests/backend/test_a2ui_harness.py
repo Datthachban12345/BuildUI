@@ -55,6 +55,26 @@ def test_a2ui_validator_reject_duplicate_ids():
     assert valid is False
     assert "Duplicate component id" in err
 
+
+def test_a2ui_validator_rejects_form_input_directly_under_root():
+    msg = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "test-surface",
+            "components": [
+                {"id": "root", "component": "Container", "children": ["footer", "email"]},
+                {"id": "footer", "component": "Container"},
+                {"id": "email", "component": "Input", "props": {"type": "email"}},
+            ],
+        },
+    }
+
+    valid, err = A2UIValidator.validate_message(msg)
+
+    assert not valid
+    assert "Input 'email' is a direct child of root" in err
+
+
 def test_progress_plan_is_operation_oriented():
     steps = UIPlanner.create_generation_plan("brief")
     assert len(steps) >= 4

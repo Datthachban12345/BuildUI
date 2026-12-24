@@ -88,13 +88,14 @@ export const AstryxColumn: React.FC<AstryxComponentProps> = ({ node, children })
     md: 'gap-4',
     lg: 'gap-8',
   };
+  const align = node.props?.align;
   return (
     <div
       className={componentClasses(
         node,
         'flex flex-col min-w-0',
         justifyMap[node.props?.justify || 'start'] || 'justify-start',
-        alignMap[node.props?.align || 'start'] || 'items-start',
+        align ? alignMap[align] || '' : 'items-start',
         gapMap[node.props?.gap || 'md'] || 'gap-4',
       )}
       data-a2ui-component="Column"

@@ -1,6 +1,6 @@
 import { A2UIMessage, SurfaceState } from '../a2ui/protocol/a2ui-types';
 
-const API_BASE = 'http://localhost:8000';
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/+$/, '');
 
 export type StreamEvent =
   | { type: 'text'; payload: string }

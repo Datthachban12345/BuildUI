@@ -156,6 +156,14 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
       steps: ['Đang phân tích prompt...', 'Lên kế hoạch cấu trúc trang...'],
       isStreaming: true,
     };
+    const surfaceBeforeRequest = cloneSurface(surface);
+    const undoStackBeforeRequest = undoStack;
+    const redoStackBeforeRequest = redoStack;
+    const restoreBeforeRequest = () => {
+      commitSurface(surfaceBeforeRequest, false);
+      setUndoStack(undoStackBeforeRequest);
+      setRedoStack(redoStackBeforeRequest);
+    };
 
     setMessages((prev) => [...prev, userMsg, agentMsg]);
     setIsGenerating(true);
@@ -190,6 +198,7 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
             );
           }
           if (chunk.validation) {
+            if (chunk.validation.status === 'invalid') restoreBeforeRequest();
             const statusLabels = {
               invalid: 'Candidate không hợp lệ; canvas cũ được giữ nguyên.',
               normalized: 'Candidate đã được normalize an toàn trước khi render.',
@@ -224,6 +233,7 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
         visualQuality || undefined,
       );
     } catch (err: unknown) {
+      restoreBeforeRequest();
       const errorMessage = err instanceof Error ? err.message : String(err);
       setMessages((prev) =>
         prev.map((m) =>
@@ -242,7 +252,16 @@ export function useWorkspaceStore({ onSendPromptToBackend, onLoadFixtureData }: 
         prev.map((m) => (m.id === agentMsgId ? { ...m, isStreaming: false } : m))
       );
     }
-  }, [onSendPromptToBackend, surface, visualQuality, applyA2UIMessage]);
+  }, [
+    onSendPromptToBackend,
+    surface,
+    visualQuality,
+    applyA2UIMessage,
+    cloneSurface,
+    commitSurface,
+    undoStack,
+    redoStack,
+  ]);
 
   // 2. Direct property edit from Inspector
   const handleUpdateComponent = useCallback((updatedComp: A2UIComponentNode) => {

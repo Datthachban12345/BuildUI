@@ -156,6 +156,7 @@ Nhấn `Ctrl+C` để dừng cả hai server. Chỉ khởi động server khi c�
 ## Tài liệu
 
 - [Mục lục tài liệu](docs/README.md)
+- [Deploy backend lên Render và frontend lên Vercel](docs/deployment-render-vercel.md)
 - [Hướng dẫn kỹ thuật đầy đủ](docs/ai-website-generation-agent-guide.txt)
 - [Bản DOCX của hướng dẫn kỹ thuật](docs/ai-website-generation-agent-technical-guide.docx)
 - [Kế hoạch triển khai](docs/plans/implementation-plan.md)

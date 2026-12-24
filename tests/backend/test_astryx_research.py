@@ -4,11 +4,15 @@ import sys
 
 from backend.app.agent.model_adapters.openrouter_adapter import (
     OpenRouterAdapter,
-    _research_decision_tool,
+    _request_decision_tool,
 )
 from backend.app.agent.prompts.apple_designer import AppleDesignerPrompt
 from backend.app.agent.research.astryx_cli import AstryxCLIProvider
-from backend.app.agent.research.decision import DECISION_ARGUMENT_SCHEMA, DECISION_GUIDANCE
+from backend.app.agent.research.decision import (
+    REQUEST_DECISION_ARGUMENT_SCHEMA,
+    REQUEST_DECISION_GUIDANCE,
+)
+from backend.app.agent.research.openverse_images import OpenverseImageSearchProvider
 from backend.app.agent.validators.a2ui_validator import A2UIValidator
 
 
@@ -42,12 +46,13 @@ def _envelope(response_type="search", data=None, version="0.7.20"):
 
 
 def test_agent_prompt_tool_schema_and_backend_share_one_decision_contract():
-    decision_tool = _research_decision_tool()["function"]
+    decision_tool = _request_decision_tool()["function"]
 
-    assert decision_tool["description"] == DECISION_GUIDANCE
-    assert decision_tool["parameters"] == DECISION_ARGUMENT_SCHEMA
-    assert DECISION_GUIDANCE in AppleDesignerPrompt.system()
-    assert "follow the shared Astryx research policy above" in AppleDesignerPrompt.one_turn_system()
+    assert decision_tool["description"] == REQUEST_DECISION_GUIDANCE
+    assert decision_tool["parameters"] == REQUEST_DECISION_ARGUMENT_SCHEMA
+    assert decision_tool["parameters"]["required"] == ["in_scope", "required", "reason"]
+    assert REQUEST_DECISION_GUIDANCE in AppleDesignerPrompt.system()
+    assert "follow the shared scope and Astryx research policy above" in AppleDesignerPrompt.one_turn_system()
 
 
 def test_astryx_provider_validates_cli_version_and_caches_success(tmp_path, monkeypatch):
@@ -365,7 +370,8 @@ def test_openrouter_research_tools_feed_model_before_high_end_landing_page(monke
     class FakeAsyncClient:
         requests = []
         responses = [
-            [_tool_chunk("decision-1", "buildui_research_decision", {
+            [_tool_chunk("decision-1", "buildui_request_decision", {
+                "in_scope": True,
                 "required": True,
                 "reason": "premium landing page design pattern for hero, pricing, and booking form",
             })],
@@ -414,7 +420,7 @@ def test_openrouter_research_tools_feed_model_before_high_end_landing_page(monke
     gate_request = FakeAsyncClient.requests[0]
     assert gate_request["tool_choice"] == {
         "type": "function",
-        "function": {"name": "buildui_research_decision"},
+        "function": {"name": "buildui_request_decision"},
     }
     assert "response_format" not in gate_request
     final_messages = FakeAsyncClient.requests[1]["messages"]
@@ -424,11 +430,213 @@ def test_openrouter_research_tools_feed_model_before_high_end_landing_page(monke
     )
 
 
+def test_scope_refusal_after_partial_research_is_rechecked_for_ui_requests(monkeypatch):
+    refusal = (
+        "Tôi chỉ hỗ trợ thiết kế, chỉnh sửa và tư vấn giao diện website trên canvas BuildUI, "
+        "không hỗ trợ đọc hiểu hay giải thích mã nguồn. Nếu bạn muốn, hãy mô tả trang web "
+        "hoặc phần giao diện bạn cần tạo nhé."
+    )
+
+    class FakeAsyncClient:
+        requests = []
+        responses = [
+            [_tool_chunk("decision-1", "buildui_request_decision", {
+                "in_scope": True,
+                "required": True,
+                "reason": "Find design references for a technology storefront.",
+            })],
+            [{
+                "choices": [{
+                    "delta": {"content": json.dumps({"answer": refusal}, ensure_ascii=False)},
+                }],
+            }],
+            [_a2ui_chunk()],
+        ]
+
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        def stream(self, _method, _url, **kwargs):
+            self.requests.append(kwargs["json"])
+            return _FakeStreamResponse(self.responses.pop(0))
+
+    class FakeAstryxProvider:
+        @staticmethod
+        def tool_definitions():
+            return [{"type": "function", "function": {"name": "astryx_search"}}]
+
+        async def execute(self, name, arguments):
+            assert name == "astryx_search"
+            return {"status": "partial", "response": {"results": []}}
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
+    monkeypatch.setattr(
+        "backend.app.agent.model_adapters.openrouter_adapter.httpx.AsyncClient",
+        FakeAsyncClient,
+    )
+    result = asyncio.run(OpenRouterAdapter(
+        astryx_provider=FakeAstryxProvider(),
+    ).handle("Tạo website bán đồ công nghệ có sản phẩm và hình ảnh"))
+
+    assert result.ok
+    assert result.a2ui is not None
+    assert result.text is None
+    assert result.research["status"] == "partial"
+    repair_messages = FakeAsyncClient.requests[2]["messages"]
+    assert any(
+        "scope refusal" in message.get("content", "").lower()
+        for message in repair_messages
+        if isinstance(message.get("content"), str)
+    )
+
+
+def test_repeated_scope_refusal_is_not_returned_as_a_successful_text_answer(monkeypatch):
+    refusal = (
+        "Tôi chỉ hỗ trợ thiết kế, chỉnh sửa và tư vấn giao diện website trên canvas BuildUI, "
+        "không hỗ trợ đọc hiểu hay giải thích mã nguồn. Nếu bạn muốn, hãy mô tả trang web "
+        "hoặc phần giao diện bạn cần tạo nhé."
+    )
+
+    class FakeAsyncClient:
+        requests = []
+        responses = [
+            [_tool_chunk("decision-1", "buildui_request_decision", {
+                "in_scope": True,
+                "required": False,
+                "reason": "The technology storefront can be built directly from the BuildUI catalog.",
+            })],
+            [{
+                "choices": [{
+                    "delta": {"content": json.dumps({"answer": refusal}, ensure_ascii=False)},
+                }],
+            }],
+            [{
+                "choices": [{
+                    "delta": {"content": json.dumps({"answer": refusal}, ensure_ascii=False)},
+                }],
+            }],
+            [{
+                "choices": [{
+                    "delta": {"content": json.dumps({"answer": refusal}, ensure_ascii=False)},
+                }],
+            }],
+        ]
+
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        def stream(self, _method, _url, **kwargs):
+            self.requests.append(kwargs["json"])
+            return _FakeStreamResponse(self.responses.pop(0))
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
+    monkeypatch.setattr(
+        "backend.app.agent.model_adapters.openrouter_adapter.httpx.AsyncClient",
+        FakeAsyncClient,
+    )
+
+    result = asyncio.run(OpenRouterAdapter().handle(
+        "Tạo website bán đồ công nghệ có laptop, điện thoại và tai nghe"
+    ))
+
+    assert result.a2ui is None
+    assert result.text is None
+    assert result.ok is False
+    assert "repeated the scope refusal" in (result.error or "")
+
+
+def test_openrouter_retrieves_images_after_generation_without_exposing_image_tool(monkeypatch):
+    image_url = "https://images.example/retrieved-laptop.jpg"
+    image_surface = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "page-main",
+            "catalogId": "astryx-web-v1",
+            "components": [
+                {"id": "root", "component": "Container", "children": ["product-image"]},
+                {
+                    "id": "product-image",
+                    "component": "Image",
+                    "props": {"src": "", "alt": "Laptop on desk", "ratio": "wide"},
+                },
+            ],
+        },
+    }
+
+    class FakeAsyncClient:
+        requests = []
+        responses = [
+            [_tool_chunk("decision-1", "buildui_request_decision", {
+                "in_scope": True,
+                "required": False,
+                "reason": "No Astryx design-system research is needed.",
+            })],
+            [{"choices": [{"delta": {"content": json.dumps(image_surface)}}]}],
+        ]
+
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        def stream(self, _method, _url, **kwargs):
+            self.requests.append(kwargs["json"])
+            return _FakeStreamResponse(self.responses.pop(0))
+
+    class FakeImageSearchProvider:
+        async def execute(self, name, arguments):
+            assert name == "image_search"
+            assert arguments == {"query": "Laptop on desk", "limit": 1}
+            return {
+                "status": "success",
+                "provider": "Openverse",
+                "results": [{
+                    "url": image_url,
+                    "alt": "Laptop on desk",
+                    "license": "cc0",
+                }],
+            }
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
+    monkeypatch.setattr(
+        "backend.app.agent.model_adapters.openrouter_adapter.httpx.AsyncClient",
+        FakeAsyncClient,
+    )
+    result = asyncio.run(OpenRouterAdapter(
+        image_search_provider=FakeImageSearchProvider(),
+    ).handle("Create a laptop storefront"))
+
+    assert result.ok
+    assert result.a2ui["createSurface"]["components"][1]["props"]["src"] == image_url
+    assert all(
+        tool["function"]["name"] != "image_search"
+        for request in FakeAsyncClient.requests
+        for tool in request["tools"]
+    )
+
+
 def test_direct_astryx_search_recovers_after_noncanonical_decision_arguments(monkeypatch):
     class FakeAsyncClient:
         requests = []
         responses = [
-            [_tool_chunk("decision-1", "buildui_research_decision", {
+            [_tool_chunk("decision-1", "buildui_request_decision", {
+                "in_scope": True,
                 "required": "true",
                 "reason": "Need relevant component patterns.",
                 "unexpected": True,
@@ -476,9 +684,9 @@ def test_direct_astryx_search_recovers_after_noncanonical_decision_arguments(mon
     assert result.a2ui is not None
     assert result.research["status"] == "success"
     assert result.research["successful_calls"] == 2
-    assert FakeAsyncClient.requests[0]["tool_choice"]["function"]["name"] == "buildui_research_decision"
+    assert FakeAsyncClient.requests[0]["tool_choice"]["function"]["name"] == "buildui_request_decision"
     assert all(
-        tool["function"]["name"] != "buildui_research_decision"
+        tool["function"]["name"] != "buildui_request_decision"
         for tool in FakeAsyncClient.requests[1]["tools"]
     )
 
@@ -486,7 +694,8 @@ def test_direct_astryx_search_recovers_after_noncanonical_decision_arguments(mon
 def test_missing_research_decision_boolean_recovers_conservatively(monkeypatch):
     class FakeAsyncClient:
         responses = [
-            [_tool_chunk("decision-1", "buildui_research_decision", {
+            [_tool_chunk("decision-1", "buildui_request_decision", {
+                "in_scope": True,
                 "reason": "Need relevant design patterns.",
             })],
             [_a2ui_chunk()],
@@ -532,7 +741,8 @@ def test_missing_research_decision_boolean_recovers_conservatively(monkeypatch):
 def test_simple_component_property_edit_does_not_require_astryx_research(monkeypatch):
     class FakeAsyncClient:
         responses = [
-            [_tool_chunk("decision-1", "buildui_research_decision", {
+            [_tool_chunk("decision-1", "buildui_request_decision", {
+                "in_scope": True,
                 "required": False,
                 "reason": "The requested A2UI property edit is already specified.",
             })],
@@ -626,7 +836,8 @@ def test_failure_before_research_decision_is_reported_as_skipped(monkeypatch):
 def test_model_can_mark_astryx_research_not_required(monkeypatch):
     class FakeAsyncClient:
         responses = [
-            [_tool_chunk("decision-1", "buildui_research_decision", {
+            [_tool_chunk("decision-1", "buildui_request_decision", {
+                "in_scope": True,
                 "required": False,
                 "reason": "This is a conversational question, not a UI change.",
             })],
@@ -663,10 +874,88 @@ def test_model_can_mark_astryx_research_not_required(monkeypatch):
     assert result.research["status"] == "not_required"
 
 
+def test_out_of_scope_request_is_refused_without_generation_call(monkeypatch):
+    class FakeAsyncClient:
+        requests = []
+        responses = [
+            [_tool_chunk("decision-1", "buildui_request_decision", {
+                "in_scope": False,
+                "required": False,
+                "reason": "The RAG and MCP question is unrelated to website UI.",
+            })],
+        ]
+
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        def stream(self, _method, _url, **kwargs):
+            self.requests.append(kwargs["json"])
+            return _FakeStreamResponse(self.responses.pop(0))
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
+    monkeypatch.setattr(
+        "backend.app.agent.model_adapters.openrouter_adapter.httpx.AsyncClient",
+        FakeAsyncClient,
+    )
+    result = asyncio.run(OpenRouterAdapter().handle("RAG khác MCP ở điểm nào?"))
+
+    assert result.ok
+    assert result.a2ui is None
+    assert result.text == (
+        "Tôi chỉ hỗ trợ thiết kế, chỉnh sửa và tư vấn giao diện website trên canvas BuildUI. "
+        "Nếu bạn cần hỗ trợ về giao diện website, hãy mô tả yêu cầu nhé."
+    )
+    assert result.research["status"] == "not_required"
+    assert len(FakeAsyncClient.requests) == 1
+
+
+def test_missing_scope_decision_fails_closed_without_generation_call(monkeypatch):
+    class FakeAsyncClient:
+        requests = []
+        responses = [
+            [_tool_chunk("decision-1", "buildui_request_decision", {
+                "required": False,
+                "reason": "No external research is needed.",
+            })],
+        ]
+
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        def stream(self, _method, _url, **kwargs):
+            self.requests.append(kwargs["json"])
+            return _FakeStreamResponse(self.responses.pop(0))
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
+    monkeypatch.setattr(
+        "backend.app.agent.model_adapters.openrouter_adapter.httpx.AsyncClient",
+        FakeAsyncClient,
+    )
+    result = asyncio.run(OpenRouterAdapter().handle("Create a new landing page"))
+
+    assert result.ok
+    assert result.a2ui is None
+    assert "chỉ hỗ trợ thiết kế" in result.text.lower()
+    assert len(FakeAsyncClient.requests) == 1
+
+
 def test_failed_astryx_research_uses_build_ui_catalog_fallback(monkeypatch):
     class FakeAsyncClient:
         responses = [
-            [_tool_chunk("decision-1", "buildui_research_decision", {
+            [_tool_chunk("decision-1", "buildui_request_decision", {
+                "in_scope": True,
                 "required": True,
                 "reason": "A specific Astryx template is needed.",
             })],

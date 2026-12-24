@@ -148,16 +148,17 @@ class AgentOrchestrator:
                     "level": "success" if result.ok else "error",
                     "message": f"Đã nhận kết quả từ {result.provider}.",
                 })
-            validation_status = "invalid" if not result.ok else "valid"
-            if result.validation_findings:
-                validation_status = "rendered_with_findings"
-            if result.normalizations:
-                validation_status = "normalized" if validation_status == "valid" else validation_status
-            yield _sse_event("validation", {
-                "status": validation_status,
-                "findings": result.validation_findings or [],
-                "normalizations": result.normalizations or [],
-            })
+            if result.a2ui is not None:
+                validation_status = "invalid" if not result.ok else "valid"
+                if result.validation_findings:
+                    validation_status = "rendered_with_findings"
+                if result.normalizations:
+                    validation_status = "normalized" if validation_status == "valid" else validation_status
+                yield _sse_event("validation", {
+                    "status": validation_status,
+                    "findings": result.validation_findings or [],
+                    "normalizations": result.normalizations or [],
+                })
             if result.normalizations:
                 yield _sse_event("console", {
                     "level": "info",

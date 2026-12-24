@@ -169,6 +169,9 @@ Context Builder lấy project settings, page hiện tại (nếu có), catalog c
 Planner chia yêu cầu thành page structure: Header, Hero, Services, Pricing, Testimonials, Contact, Footer.
 A2UI Generator sinh component definitions và data model theo catalog.
 Validator kiểm tra schema A2UI, ID duy nhất, quan hệ children, component có trong catalog, props đúng kiểu và action được phép.
+Ở biên nhận model, chuẩn hóa cây lồng thành danh sách component phẳng; component hợp lệ thiếu ID được gán ID ổn định thay vì bị bỏ. Kiểm tra nội dung riêng để chặn Card/section rỗng và các tính năng được prompt yêu cầu nhưng bị thiếu; schema hợp lệ không đồng nghĩa trang đã đầy đủ.
+Khi cần ảnh, model tạo Image node với alt mô tả ngắn; sau khi A2UI được tạo, backend truy vấn Openverse và điền URL CC0/Public Domain vào node. Retrieval chạy sau quyết định intent/generation, không đưa image_search thành tool của lượt model; nếu không tìm được ảnh thì node được bỏ cùng tham chiếu children. Không nhúng URL ảnh cố định vào prompt và không tải tài nguyên qua CSS. Đây là retrieval theo truy vấn trực tiếp, không cần vector database.
+Trước khi tra cứu Astryx hoặc sinh câu trả lời, model phải trả quyết định có cấu trúc gồm `in_scope` và `required`. Backend từ chối ngay nếu yêu cầu không thuộc website UI/UX hoặc canvas BuildUI; `required=false` chỉ bỏ nghiên cứu Astryx và không tự nó chặn yêu cầu UI.
 Backend lưu project/version và stream message theo thứ tự phù hợp.
 Frontend runtime tạo surface và render từng phần; người dùng nhìn thấy preview và tương tác.
 5.2. Edit flow

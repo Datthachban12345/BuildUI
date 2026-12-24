@@ -19,6 +19,18 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 # Also pick up a .env from the current working directory if one exists there.
 load_dotenv()
 
+
+def _configured_cors_origins() -> list[str]:
+    configured = os.getenv("CORS_ORIGINS")
+    if configured is None:
+        return ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+    origins = [origin.strip().rstrip("/") for origin in configured.split(",") if origin.strip()]
+    if not origins or "*" in origins:
+        raise ValueError("CORS_ORIGINS must contain one or more explicit frontend origins.")
+    return origins
+
+
 app = FastAPI(
     title="BuildUI Agent Harness API",
     version="1.0.0",
@@ -27,10 +39,10 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_configured_cors_origins(),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 class ChatRequest(BaseModel):

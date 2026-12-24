@@ -13,7 +13,11 @@ from .a2ui_validator import (
     _validate_action,
     _validate_component_props,
 )
-from .design_validator import assess_design_quality
+from .design_validator import (
+    assess_content_integrity_issues,
+    assess_design_quality,
+    assess_required_feature_issues,
+)
 from ..catalog import DESIGN_CONSTRAINTS
 
 
@@ -213,7 +217,7 @@ def _hard_error(message: str, *, component_id: Optional[str] = None, path: Optio
         "received": None,
         "expected": None,
         "message": message,
-        "repairGuidance": "Fix this exact protocol, safety, or renderer contract error without deleting requested content.",
+        "repairGuidance": "Fix this exact A2UI or requested-content error without deleting other requested content.",
     }
 
 
@@ -264,6 +268,13 @@ def validate_and_report(message: Dict[str, Any], prompt: str = "") -> Validation
             report.findings.append(finding)
         else:
             report.hard_errors.append(_hard_error(error_message))
+
+    if not report.hard_errors and "createSurface" in candidate:
+        content_errors = (
+            assess_content_integrity_issues(candidate)
+            + assess_required_feature_issues(candidate, prompt)
+        )
+        report.hard_errors.extend(_hard_error(issue) for issue in content_errors)
 
     if not report.hard_errors and "createSurface" in candidate:
         for issue in assess_design_quality(candidate, prompt):

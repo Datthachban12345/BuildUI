@@ -45,6 +45,10 @@
   width: 100%;
 }
 
+[data-a2ui-component="Column"] > [data-a2ui-wrapper][data-a2ui-full-width="true"] {
+  width: 100%;
+}
+
 [data-a2ui-component="Grid"] {
   width: 100%;
   --a2ui-cols: var(--a2ui-cols-base, 1);

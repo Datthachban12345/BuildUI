@@ -7,7 +7,8 @@ def _message(props):
         "createSurface": {
             "surfaceId": "input-test",
             "components": [
-                {"id": "root", "component": "Container", "children": ["field"]},
+                {"id": "root", "component": "Container", "children": ["section"]},
+                {"id": "section", "component": "Container", "children": ["field"]},
                 {"id": "field", "component": "Input", "props": props},
             ],
             "dataModel": {"auth": {"email": "", "remember": False}},

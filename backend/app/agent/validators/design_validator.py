@@ -190,8 +190,81 @@ def assess_design_quality(message: Dict[str, Any], prompt: str) -> List[str]:
     return issues
 
 
+def assess_content_integrity_issues(message: Dict[str, Any]) -> List[str]:
+    """Find empty cards and top-level sections that render as blank space."""
+    surface = message.get("createSurface")
+    if not isinstance(surface, dict) or not isinstance(surface.get("components"), list):
+        return []
+    nodes = {
+        node["id"]: node
+        for node in surface["components"]
+        if isinstance(node, dict) and isinstance(node.get("id"), str)
+    }
+    root = nodes.get("root")
+    if not root:
+        return []
+
+    visible_props = {
+        "Heading": ("text",),
+        "Text": ("text",),
+        "Button": ("label",),
+        "Badge": ("label",),
+        "Image": ("src",),
+        "Input": ("placeholder", "value"),
+        "Avatar": ("name", "initials"),
+        "Progress": ("label",),
+        "Chart": ("title",),
+        "DataTable": ("columns",),
+    }
+
+    def has_content(node_id: str, visiting: set[str]) -> bool:
+        if node_id in visiting:
+            return False
+        node = nodes.get(node_id)
+        if not node:
+            return False
+        visiting.add(node_id)
+        component_type = node.get("component")
+        props = node.get("props") or {}
+        if component_type == "Card" and any(
+            isinstance(props.get(key), str) and props[key].strip()
+            for key in ("title", "description")
+        ):
+            return True
+        if any(
+            (isinstance(props.get(key), str) and props[key].strip())
+            or (key in props and not isinstance(props.get(key), str) and bool(props[key]))
+            for key in visible_props.get(component_type, ())
+        ):
+            return True
+        return any(
+            has_content(child_id, visiting)
+            for child_id in node.get("children", [])
+            if isinstance(child_id, str)
+        )
+
+    issues: List[str] = []
+    for node in nodes.values():
+        if node.get("component") != "Card":
+            continue
+        if not has_content(node["id"], set()):
+            issues.append(
+                f"Card '{node['id']}' has no visible title, description, or content. "
+                "Add visible card content instead of returning an empty card."
+            )
+
+    for section_id in root.get("children", []):
+        section = nodes.get(section_id) if isinstance(section_id, str) else None
+        if section and section.get("component") == "Container" and not has_content(section_id, set()):
+            issues.append(
+                f"Top-level section '{section_id}' has no visible content. "
+                "Populate the section or remove it from root.children."
+            )
+    return issues
+
+
 def assess_required_feature_issues(message: Dict[str, Any], prompt: str) -> List[str]:
-    """Check explicitly requested charts are present and data-bound."""
+    """Check explicitly requested content sections and charts are present."""
     surface = message.get("createSurface")
     if not isinstance(surface, dict) or not isinstance(surface.get("components"), list):
         return []
@@ -203,15 +276,12 @@ def assess_required_feature_issues(message: Dict[str, Any], prompt: str) -> List
     issues: List[str] = []
 
     required_count = requested_chart_count(prompt)
-    if not required_count:
-        return issues
-
     visible_nodes = _descendants("root", nodes) if "root" in nodes else []
     chart_nodes = [
         node for node in visible_nodes
         if isinstance(node, dict) and node.get("component") == "Chart"
     ]
-    if len(chart_nodes) < required_count:
+    if required_count and len(chart_nodes) < required_count:
         issues.append(
             f"The brief requests {required_count} chart(s), but the A2UI output contains "
             f"{len(chart_nodes)} Chart component(s). Add the missing real, data-bound Chart component(s)."
@@ -229,4 +299,44 @@ def assess_required_feature_issues(message: Dict[str, Any], prompt: str) -> List
         term in chart_labels for term in ("trạng thái", "status", "distribution", "phân bổ")
     ):
         issues.append("Include a clearly labeled status-distribution chart because the brief requests it.")
+
+    searchable_content = [str(node.get("id", "")) for node in visible_nodes]
+    for node in visible_nodes:
+        props = node.get("props") or {}
+        searchable_content.extend(
+            str(props[key])
+            for key in ("text", "title", "description", "label", "alt")
+            if isinstance(props.get(key), str)
+        )
+    content = " ".join(searchable_content).casefold()
+    required_sections = (
+        (
+            "best-selling products",
+            ("sản phẩm bán chạy", "khu vực sản phẩm", "sản phẩm gồm", "best-selling", "featured products"),
+            ("best-selling", "bestseller", "featured product", "product-grid", "products", "sản phẩm bán chạy", "sản phẩm nổi bật"),
+        ),
+        (
+            "promotions",
+            ("khuyến mãi", "chương trình khuyến mãi", "promotion", "discount"),
+            ("khuyến mãi", "ưu đãi", "promotion", "discount", "sale"),
+        ),
+        (
+            "customer reviews",
+            ("đánh giá của khách hàng", "đánh giá khách hàng", "customer reviews", "testimonials"),
+            ("đánh giá", "review", "testimonial", "khách hàng nói"),
+        ),
+        (
+            "footer contact information",
+            ("cuối trang", "thông tin liên hệ", "địa chỉ", "mạng xã hội", "các liên kết hữu ích", "footer"),
+            ("footer", "contact", "liên hệ", "địa chỉ", "mạng xã hội", "social links"),
+        ),
+    )
+    for feature, request_terms, evidence_terms in required_sections:
+        if any(term in lowered_prompt for term in request_terms) and not any(
+            term in content for term in evidence_terms
+        ):
+            issues.append(
+                f"The brief requests a {feature} section, but no matching visible content "
+                "is present in the A2UI tree."
+            )
     return issues

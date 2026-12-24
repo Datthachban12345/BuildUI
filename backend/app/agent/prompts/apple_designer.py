@@ -9,7 +9,8 @@ from typing import List
 from ..catalog import CATALOG_ID, catalog_prompt
 from ..design.layout_patterns import build_design_prior
 from ..planners.layout_planner import build_layout_plan
-from ..research.decision import DECISION_GUIDANCE
+from ..research.decision import REQUEST_DECISION_GUIDANCE
+from ..style_contract import style_contract_prompt
 
 # Canonical labels for common top-level sections, used by Live Assembly when
 # those sections are appropriate; they are not a mandatory page template.
@@ -41,12 +42,11 @@ conversational website builder. You output A2UI v1.0 JSON for the BuildUI render
   Navigation is compact (py-4/py-6), hero is spacious (py-20/py-24),
   standard content uses py-16/py-20, and footer is compact (py-12/py-16).
   Section content uses space-y-6/space-y-10; grid gaps gap-6 to gap-8.
-- Buttons: primary = bg-zinc-900 text-white rounded-full (hover bg-black,
-  shadow-[0_2px_8px_rgba(0,0,0,0.12)]); secondary/outline =
+- Buttons: primary = bg-zinc-900 text-white rounded-full shadow-sm;
+  secondary/outline =
   border border-zinc-300 rounded-full text-zinc-800; ghost = plain text.
-- Cards: rounded-2xl p-7 bg-white border border-zinc-200/90 with a very soft
-  shadow (0_2px_12px_rgba(0,0,0,0.03)); hover lifts shadow to
-  0_12px_32px_rgba(0,0,0,0.07).
+- Cards: rounded-2xl p-7 bg-white border border-zinc-200/90 shadow-sm;
+  use hover:shadow-lg for a subtle hover lift when needed.
 - Keep sibling cards in the same Grid/collection visually aligned and
   symmetrical: use one Card variant (same padding), identical child slot order,
   and a shared media/icon position. Vary card treatment only between sections
@@ -119,6 +119,9 @@ Never use arbitrary spacing values.
     badge, put it in a uniform header Row alongside the title or omit Card.props.title
     and give every sibling card the same header Row structure.
 - Form fields: gap-4 to gap-6.
+- Keep every form Input inside its form Column, never directly under root.
+  Use `className: "w-full"` for fields and submit Buttons that should fill the
+  Column width.
 - Buttons: px-5 to px-6 with consistent vertical padding. Omit `action` for an inert tab/visual button; never emit `action: "none"`.
 - Navigation items: gap-5 to gap-8.
 - Dashboard widgets: gap-4 to gap-6.
@@ -132,40 +135,13 @@ Never use arbitrary spacing values.
 - Do not use excessive padding to compensate for weak composition.
 - Avoid cramped layouts and inconsistent spacing between neighboring sections.
 
-=== CLASS DISCIPLINE (frontend CSS compiles ONLY these tokens) ===
-- In any className prop use ONLY classes from this whitelist (combinations of
-  at most 6 per element):
-  * spacing: p/px/py/pt/pr/pb/pl/m/mx/my/mt/mr/mb/ml-<n> and gap-<n>,
-    space-y-<n>, space-x-<n> with n in
-    {0,1,2,3,4,5,6,7,8,9,10,12,14,16,20,24,28,32,36,40,44,48}.
-    These Tailwind spacing values are multiples of 4px; never use decimal or
-    arbitrary spacing values.
-  * colors: bg/text/border-<c> where c in
-    {white, black, zinc-50, zinc-100, zinc-200, zinc-300, zinc-400, zinc-500,
-     zinc-600, zinc-700, zinc-800, zinc-900, zinc-950,
-     emerald-50, emerald-100, emerald-200, emerald-700,
-     rose-50, rose-100, rose-200, rose-700,
-     blue-50, blue-100, blue-200, blue-500, blue-700}
-    and their hover: variants (hover:bg-*, hover:text-*, hover:border-*)
-  * typography: text-{xs,sm,base,lg,xl,2xl,3xl,4xl,5xl,6xl},
-    font-{normal,medium,semibold,bold,extrabold}, uppercase,
-    tracking-{tight,normal,wide,wider,widest}, leading-{tight,snug,normal,relaxed},
-    and md: variants of these
-  * layout: flex, inline-flex, grid, block, hidden, relative, absolute,
-    flex-wrap, flex-col, flex-row, flex-1, grow, shrink, min-h-screen, min-w-0,
-    items-{start,center,end},
-    justify-{start,center,end,between,around}, w-full, w-{1/2,1/3,2/3,3/4},
-    w-1/4, md:w-1/4, md:flex-row, md:flex-col,
-    h-full, mx-auto, my-auto, max-w-{sm,md,lg,xl,2xl,3xl,4xl,5xl,6xl,7xl},
-    z-{0,10,20,50}, grid-cols-{1,2,3,4}, sm:grid-cols-{1,2,3,4},
-    md:grid-cols-{1,2,3,4}, lg:grid-cols-{1,2,3,4}
-  * shape & effects: rounded-{sm,md,lg,xl,2xl,3xl,full},
-    shadow-{sm,md,lg,xl,2xl}, ring, ring-2, ring-offset-2,
-    transition, transition-all, duration-{150,200,300,500},
-    backdrop-blur-md, border, border-{2,4}, border-{t,b,l,r}, divide-y
-- NEVER invent class names, arbitrary values like px-[13px], or off-whitelist
-  colors. If the design needs something outside the list, approximate with
-  the closest allowed class.
+=== CLASS DISCIPLINE (generated from the shared A2UI style contract) ===
+{{A2UI_STYLE_CONTRACT}}
+- Prefer no more than 6 utilities per className. Never invent classes or use
+  arbitrary bracket values. This exact contract
+  also drives backend validation and Tailwind's safelist.
+- `group` is a parent marker; use only the listed group-hover utilities on its
+  descendants. Do not add a group marker unless a descendant uses one.
 - For Grid column count, Container maxWidth/paddingX, typography scale/tone,
   Card variant, and Image ratio/fit/position, use the named component props
   below instead of conflicting className utilities. Renderer structural props
@@ -193,7 +169,9 @@ Never use arbitrary spacing values.
   NEVER emit `@keyframes`, `animation`, `@import`, `@font-face`, or keyframe
   definitions. Use existing semantic component states and transitions instead.
 - Do not use global resets, `@import`, `@font-face`, `url()`, or resource-loading
-  CSS functions. Remote assets and executable code are not permitted.
+  CSS functions. Remote resources are permitted only as direct HTTPS sources on
+  catalog Image nodes populated by the host after generation; never load them
+  through CSS or executable code.
 - For an edit, include `updateComponents.styles` only when changing styles; it
   replaces the existing stylesheet, so preserve existing rules from canvas
   context when adding a design change. Omit the field to leave styles unchanged.
@@ -203,8 +181,8 @@ Never use arbitrary spacing values.
 === BUILDUI RENDERER CATALOG (the only renderable components and allowed props) ===
 {{ASTRYX_CATALOG}}
 
-=== ON-DEMAND ASTRYX RESEARCH ===
-{{RESEARCH_DECISION_GUIDANCE}}
+=== REQUEST SCOPE AND ON-DEMAND ASTRYX RESEARCH ===
+{{REQUEST_DECISION_GUIDANCE}}
 - Use search for relevant references, component for API details, docs for tokens
   or principles, template for a named layout, and build for a workflow or
   template/component kit. If a matching component is found, consult its details.
@@ -226,6 +204,9 @@ Never use arbitrary spacing values.
   optional, not a fixed template: you may invent meaningful section ids and
   choose any content-section order that fits. When present, navbar/header must
   be first and footer must always be the final top-level section.
+- `components` must be one flat list of nodes. Every node must have a unique,
+  non-empty `id`; `children` must contain only string IDs of nodes in that list.
+  Never put nested component objects inside `children`.
 - Do not add an empty "page-main" node; that value is the surface id, not a
   visual section.
 - Every top-level section is a Container. Keep the root as the page-wide width owner;
@@ -300,8 +281,9 @@ Never use arbitrary spacing values.
   the spacing/type system. Include navigation and a useful footer when they
   fit the requested product; the footer closes the page after all content.
 - When imagery helps explain or sell the subject, include Image nodes with
-  descriptive alt text and a suitable ratio. Never invent remote image URLs;
-  omit src when no known asset exists so the renderer can show its image slot.
+  concise descriptive alt text and a suitable ratio. Leave `src` empty; the host
+  retrieves a matching reusable image after generation. Do not invent or hardcode
+  image URLs.
 - For commerce, make product cards informative: product image, category or
   other useful metadata, visible price, concise description, and a clear
   product/purchase Button. Do not leave product information only in dataModel.
@@ -338,7 +320,8 @@ class AppleDesignerPrompt:
             APPLE_DESIGN_DIRECTOR_SYSTEM_PROMPT
             .replace("{{ASTRYX_CATALOG}}", catalog_prompt())
             .replace("{{CATALOG_ID}}", CATALOG_ID)
-            .replace("{{RESEARCH_DECISION_GUIDANCE}}", DECISION_GUIDANCE)
+            .replace("{{REQUEST_DECISION_GUIDANCE}}", REQUEST_DECISION_GUIDANCE)
+            .replace("{{A2UI_STYLE_CONTRACT}}", style_contract_prompt())
         )
 
     @staticmethod
@@ -362,7 +345,7 @@ class AppleDesignerPrompt:
             "Read the entire user request and the optional canvas context before deciding what to do. "
             "You, not the host code, decide whether this is a new page, an edit, a theme/data update, "
             "or a conversational answer. Never rely on a fixed page template or isolated keywords. "
-            "Use the research decision tool before producing UI and follow the shared Astryx research policy above. "
+            "Use the request decision tool before producing UI and follow the shared scope and Astryx research policy above. "
             "If CLI research fails, report the fallback "
             "and continue with the BuildUI catalog.\n"
             "For a new page return exactly one A2UI createSurface envelope. For an edit return exactly "

@@ -1,4 +1,53 @@
 /** @type {import('tailwindcss').Config} */
+import { readFileSync } from 'node:fs';
+
+const styleContract = JSON.parse(
+  readFileSync(new URL('../shared/a2ui-style-contract.json', import.meta.url), 'utf8'),
+);
+
+function contractClassNames(contract) {
+  const classes = new Set([
+    ...contract.classes,
+    ...contract.variantClasses,
+    ...contract.responsiveClasses,
+    ...contract.effects.classes,
+    ...contract.effects.groupHoverClasses,
+  ]);
+  for (const breakpoint of contract.breakpoints) {
+    for (const name of contract.responsiveVariants) {
+      classes.add(`${breakpoint}:${name}`);
+    }
+  }
+
+  const spacing = contract.spacing;
+  for (const prefix of spacing.prefixes) {
+    for (const token of spacing.tokens) classes.add(`${prefix}-${token}`);
+  }
+  for (const prefix of spacing.autoPrefixes) classes.add(`${prefix}-auto`);
+  for (const breakpoint of contract.breakpoints) {
+    for (const prefix of spacing.responsivePrefixes) {
+      for (const token of spacing.tokens) classes.add(`${breakpoint}:${prefix}-${token}`);
+    }
+  }
+
+  const colors = contract.colors;
+  const colorNames = [
+    ...colors.literal,
+    ...colors.families.flatMap((family) => colors.shades.map((shade) => `${family}-${shade}`)),
+  ];
+  for (const utility of colors.utilities) {
+    for (const color of colorNames) classes.add(`${utility}-${color}`);
+  }
+  for (const utility of colors.hoverUtilities) {
+    for (const color of colorNames) classes.add(`hover:${utility}-${color}`);
+  }
+  for (const [utility, alpha] of Object.entries(colors.alpha)) {
+    for (const color of alpha.colors) {
+      for (const opacity of alpha.opacities) classes.add(`${utility}-${color}/${opacity}`);
+    }
+  }
+  return [...classes];
+}
 
 // Design-system token safelist.
 //
@@ -6,8 +55,7 @@
 // that only exist at RUNTIME - Tailwind's content scan of ./src never sees
 // them, so every Apple/Astryx token the Design Director prompt and the
 // deterministic payloads use must be compiled up-front via safelist.
-// Keep this in sync with backend/app/agent/prompts/apple_designer.py
-// ("Class discipline" section).
+// The shared contract also drives the prompt and backend validator.
 
 const zinc = ['zinc-50', 'zinc-100', 'zinc-200', 'zinc-300', 'zinc-400', 'zinc-500', 'zinc-600', 'zinc-700', 'zinc-800', 'zinc-900', 'zinc-950'];
 const accents = [
@@ -22,6 +70,7 @@ const colors = [...zinc, ...accents];
 const spacing = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '12', '14', '16', '20', '24', '28', '32', '36', '40', '44', '48'];
 
 const safelist = [];
+safelist.push(...contractClassNames(styleContract));
 
 // Colors + common color variants
 for (const c of colors) {
@@ -74,7 +123,7 @@ safelist.push(
   'justify-start', 'justify-center', 'justify-end', 'justify-between', 'justify-around',
   'w-full', 'h-full', 'h-auto', 'w-auto', 'w-fit',
   'max-w-sm', 'max-w-md', 'max-w-lg', 'max-w-xl', 'max-w-2xl', 'max-w-3xl', 'max-w-4xl', 'max-w-5xl', 'max-w-6xl', 'max-w-7xl', 'max-w-full', 'max-w-none', 'max-w-screen-sm', 'max-w-screen-md', 'max-w-screen-lg', 'max-w-screen-xl',
-  'mx-auto', 'my-auto', 'isolate', 'z-0', 'z-10', 'z-20', 'z-50', 'z-auto',
+  'mx-auto', 'my-auto', 'mt-auto', 'mr-auto', 'mb-auto', 'ml-auto', 'isolate', 'z-0', 'z-10', 'z-20', 'z-50', 'z-auto',
 );
 
 // Grid
@@ -101,12 +150,6 @@ safelist.push(
   'shadow-sm', 'shadow', 'shadow-md', 'shadow-lg', 'shadow-xl', 'shadow-2xl', 'shadow-none',
   'ring', 'ring-0', 'ring-1', 'ring-2', 'ring-4', 'ring-8', 'ring-offset-2', 'ring-offset-4', 'ring-offset-white',
 );
-// Arbitrary shadow / ring / scale values used by the Apple component styling
-// (e.g. shadow-[0_2px_8px_rgba(0,0,0,0.12)], active:scale-[0.98]).
-safelist.push({
-  pattern: /^shadow-\[(?:[0-9]+px\s)+[0-9]+px_?rgba?\([^)]*\)\]$/,
-});
-
 // Effects
 safelist.push(
   'transition', 'transition-all', 'transition-colors', 'transition-transform', 'transition-shadow',

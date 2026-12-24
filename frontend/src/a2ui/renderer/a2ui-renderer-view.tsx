@@ -88,6 +88,10 @@ export const A2UIRendererView: React.FC<A2UIRendererProps> = ({
       );
     }
 
+    const hasFullWidthClass =
+      typeof node.props?.className === 'string' &&
+      node.props.className.split(/\s+/).includes('w-full');
+
     return (
       <div
         key={node.id}
@@ -97,6 +101,7 @@ export const A2UIRendererView: React.FC<A2UIRendererProps> = ({
         }}
         data-a2ui-wrapper={node.id}
         data-a2ui-node-component={node.component}
+        data-a2ui-full-width={hasFullWidthClass ? 'true' : undefined}
         className={`relative min-w-0 transition-all duration-150 ${
           isSelected
             ? 'ring-2 ring-zinc-950 ring-offset-2 ring-offset-white'

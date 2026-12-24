@@ -1,0 +1,89 @@
+{
+  "id": "astryx-web-v1",
+  "components": {
+    "Container": "maxWidth: sm|md|lg|xl|full, paddingX: none|sm|md|lg",
+    "Row": "justify: start|center|end|between|around, align: start|center|end, gap: sm|md|lg",
+    "Column": "justify: start|center|end|between|around, align: start|center|end, gap: sm|md|lg",
+    "Grid": "cols: responsive map {base, sm, md, lg} (required for 2+ children; scalar 1..4 only when the same count fits every width), gap: sm|md|lg",
+    "Heading": "level: 1..4, text, scale: sm|md|lg|xl|display, weight: normal|medium|semibold|bold, tone: default|muted|accent|inverse, align: left|center|right",
+    "Text": "text, size: xs|sm|base|lg|xl|2xl|3xl|4xl|5xl|6xl, weight: normal|medium|semibold, tone: default|muted|accent|inverse, align: left|center|right",
+    "Image": "src, alt, ratio: wide|tall|square, fit: cover|contain, position: center|top|bottom|left|right",
+    "Button": "label, variant: primary|secondary|outline|ghost, size: sm|md|lg, action: navigate|submit_form|open_modal|close_modal|scroll_to (omit action when inert), actionPayload: object",
+    "Card": "title, description, variant: default|soft|outline|elevated, children",
+    "Badge": "label, variant: default|neutral|success|warning|danger",
+    "Input": "placeholder, type, dataPath",
+    "MetricsCard": "label, value, change, trend: up|down",
+    "DataTable": "dataPath, data: object[] (inline records), searchable: boolean, pageSize: number, columns: array of {key: string, title: string, sortable?: boolean, type?: 'badge'}",
+    "Chart": "chartType: bar|donut, title, dataPath, labelKey, valueKey",
+    "Progress": "value: 0..100, label, tone: default|accent|success",
+    "Avatar": "name, initials"
+  },
+  "validation": {
+    "components": {
+      "Container": {
+        "allowedProps": ["maxWidth", "paddingX", "className"],
+        "props": {"maxWidth": ["sm", "md", "lg", "xl", "full"], "paddingX": ["none", "sm", "md", "lg"]}
+      },
+      "Row": {
+        "allowedProps": ["justify", "align", "gap", "className"],
+        "props": {"justify": ["start", "center", "end", "between", "around"], "align": ["start", "center", "end"], "gap": ["sm", "md", "lg"]}
+      },
+      "Column": {
+        "allowedProps": ["justify", "align", "gap", "className"],
+        "props": {"justify": ["start", "center", "end", "between", "around"], "align": ["start", "center", "end"], "gap": ["sm", "md", "lg"]}
+      },
+      "Grid": {
+        "allowedProps": ["cols", "gap", "className"],
+        "props": {"cols": {"type": "responsive-map-or-integer", "values": [1, 2, 3, 4], "breakpoints": ["base", "sm", "md", "lg"], "responsiveMapRequiredWhenChildren": 2}, "gap": ["sm", "md", "lg"]}
+      },
+      "Heading": {
+        "allowedProps": ["level", "text", "scale", "weight", "tone", "align", "className"],
+        "props": {"level": {"type": "integer", "values": [1, 2, 3, 4]}, "scale": ["sm", "md", "lg", "xl", "display"], "weight": ["normal", "medium", "semibold", "bold"], "tone": ["default", "muted", "accent", "inverse"], "align": ["left", "center", "right"]}
+      },
+      "Text": {
+        "allowedProps": ["text", "size", "weight", "tone", "align", "className"],
+        "props": {"size": ["xs", "sm", "base", "lg", "xl", "2xl", "3xl", "4xl", "5xl", "6xl"], "weight": ["normal", "medium", "semibold"], "tone": ["default", "muted", "accent", "inverse"], "align": ["left", "center", "right"]}
+      },
+      "Image": {
+        "allowedProps": ["src", "alt", "ratio", "fit", "position", "className"],
+        "props": {"ratio": ["wide", "tall", "square"], "fit": ["cover", "contain"], "position": ["center", "top", "bottom", "left", "right"]}
+      },
+      "Button": {
+        "allowedProps": ["label", "variant", "size", "action", "actionPayload", "className"],
+        "props": {"variant": ["primary", "secondary", "outline", "ghost"], "size": ["sm", "md", "lg"]}
+      },
+      "Card": {
+        "allowedProps": ["title", "description", "variant", "className"],
+        "props": {"variant": ["default", "soft", "outline", "elevated"]}
+      },
+      "Badge": {
+        "allowedProps": ["label", "variant", "className"],
+        "props": {"variant": ["default", "neutral", "success", "warning", "danger"]}
+      },
+      "Input": {
+        "allowedProps": ["placeholder", "type", "dataPath", "className"],
+        "props": {}
+      },
+      "MetricsCard": {
+        "allowedProps": ["label", "value", "change", "trend", "className"],
+        "props": {"trend": ["up", "down"]}
+      },
+      "DataTable": {
+        "allowedProps": ["dataPath", "data", "searchable", "pageSize", "columns", "className"],
+        "props": {}
+      },
+      "Chart": {
+        "allowedProps": ["chartType", "title", "dataPath", "labelKey", "valueKey", "className"],
+        "props": {"chartType": ["bar", "donut"]}
+      },
+      "Progress": {
+        "allowedProps": ["value", "label", "tone", "className"],
+        "props": {"tone": ["default", "accent", "success"]}
+      },
+      "Avatar": {
+        "allowedProps": ["name", "initials", "className"],
+        "props": {}
+      }
+    }
+  }
+}

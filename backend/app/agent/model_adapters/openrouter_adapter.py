@@ -14,10 +14,14 @@ from ..validators.a2ui_validator import ASTRYX_ALLOWED_COMPONENTS, A2UIValidator
 from ..validators.a2ui_report import validate_and_report
 from ..generators.polish import polish_create_surface
 from ..research.astryx_cli import AstryxCLIProvider, get_astryx_cli_provider
+from ..research.openverse_images import (
+    OpenverseImageSearchProvider,
+    hydrate_missing_image_sources,
+)
 from ..research.decision import (
-    DECISION_ARGUMENT_SCHEMA,
-    DECISION_GUIDANCE,
-    normalize_decision_arguments,
+    REQUEST_DECISION_ARGUMENT_SCHEMA,
+    REQUEST_DECISION_GUIDANCE,
+    normalize_request_decision_arguments,
 )
 # Happy path executes once; on validation/parse error, run bounded self-repair retries.
 _MAX_ATTEMPTS = 3
@@ -25,6 +29,13 @@ _MAX_TOOL_ROUNDS = 3
 _MAX_TOOL_CALLS = 5
 _MAX_RESEARCH_CONTEXT_CHARS = 24_000
 _ACTION_KEYS = ("createSurface", "updateComponents", "updateDataModel")
+_OUT_OF_SCOPE_RESPONSE = (
+    "Tôi chỉ hỗ trợ thiết kế, chỉnh sửa và tư vấn giao diện website trên canvas BuildUI. "
+    "Nếu bạn cần hỗ trợ về giao diện website, hãy mô tả yêu cầu nhé."
+)
+_SCOPE_REFUSAL_PREFIX = (
+    "Tôi chỉ hỗ trợ thiết kế, chỉnh sửa và tư vấn giao diện website trên canvas BuildUI"
+)
 
 logger = logging.getLogger("buildui.agent.usage")
 
@@ -344,13 +355,13 @@ def _research_summary(
     }
 
 
-def _research_decision_tool() -> Dict[str, Any]:
+def _request_decision_tool() -> Dict[str, Any]:
     return {
         "type": "function",
         "function": {
-            "name": "buildui_research_decision",
-            "description": DECISION_GUIDANCE,
-            "parameters": DECISION_ARGUMENT_SCHEMA,
+            "name": "buildui_request_decision",
+            "description": REQUEST_DECISION_GUIDANCE,
+            "parameters": REQUEST_DECISION_ARGUMENT_SCHEMA,
         },
     }
 
@@ -360,27 +371,54 @@ def _has_research_data(calls: List[Dict[str, Any]]) -> bool:
 
 
 def _normalize_create_surface(message: Dict[str, Any]) -> Dict[str, Any]:
-    """Flatten model-emitted nested components into A2UI node references and
-    drop structurally broken nodes so they cannot poison the validator.
+    """Flatten nested model components into A2UI nodes and ID references.
 
-    The free model pool occasionally returns nested component objects instead
-    of id references, nodes missing ``id``/``component``, and dangling child
-    references. This tolerates all of it: keep only well-formed catalog nodes
-    (deduped by id), prune references to removed nodes, and guarantee a
-    ``root`` node plus a string ``surfaceId``.
+    Recognized components without IDs receive deterministic IDs so their
+    visible content is not silently discarded during normalization.
     """
     surface = message.get("createSurface")
     if not isinstance(surface, dict) or not isinstance(surface.get("components"), list):
         return message
 
-    # Pass 1: DFS-flatten into an ordered node list + the set of valid ids.
-    # Broken nodes are skipped, but we still descend into their children so a
-    # salvageable nested subtree is not lost.
+    reserved_ids: set[str] = set()
+    scanned_objects: set[int] = set()
+
+    def reserve_existing_ids(component: Any) -> None:
+        if not isinstance(component, dict) or id(component) in scanned_objects:
+            return
+        scanned_objects.add(id(component))
+        node_id = component.get("id")
+        if isinstance(node_id, str) and node_id:
+            reserved_ids.add(node_id)
+        raw_children = component.get("children")
+        if not isinstance(raw_children, list):
+            props = component.get("props")
+            raw_children = props.get("children") if isinstance(props, dict) else None
+        if isinstance(raw_children, list):
+            for child in raw_children:
+                reserve_existing_ids(child)
+
+    for component in surface["components"]:
+        reserve_existing_ids(component)
+
     nodes: "Dict[str, Any]" = {}
     order: List[str] = []
     valid_ids: set[str] = set()
+    generated_ids_by_object: Dict[int, str] = {}
+    generated_ids: set[str] = set()
 
-    def walk(component: Any) -> None:
+    def generated_id(parent_id: Optional[str], node_type: str, index: int) -> str:
+        type_slug = re.sub(r"[^a-z0-9]+", "-", node_type.lower()).strip("-")
+        base = f"{parent_id or 'node'}-{type_slug}-{index + 1}"
+        candidate = base
+        suffix = 2
+        while candidate in reserved_ids or candidate in generated_ids:
+            candidate = f"{base}-{suffix}"
+            suffix += 1
+        generated_ids.add(candidate)
+        return candidate
+
+    def walk(component: Any, parent_id: Optional[str] = None, sibling_index: int = 0) -> None:
         if not isinstance(component, dict):
             return
         node_id = component.get("id")
@@ -394,7 +432,7 @@ def _normalize_create_surface(message: Dict[str, Any]) -> Dict[str, Any]:
             "level", "placeholder", "dataPath", "label", "text",
             "title", "description", "variant", "chartType", "labelKey",
             "valueKey", "value", "initials", "name", "action",
-            "actionPayload", "size", "tone",
+            "actionPayload", "size", "tone", "align",
         ):
             if key in component and key not in props:
                 props[key] = component[key]
@@ -404,6 +442,12 @@ def _normalize_create_surface(message: Dict[str, Any]) -> Dict[str, Any]:
             node_type = "Input"
         if node_type is None and node_id == "root":
             node_type = "Container"
+        if not isinstance(node_id, str) or not node_id:
+            if node_type is not None:
+                node_id = generated_ids_by_object.get(id(component))
+                if node_id is None:
+                    node_id = generated_id(parent_id, node_type, sibling_index)
+                    generated_ids_by_object[id(component)] = node_id
         raw_children = component.get("children")
         if not isinstance(raw_children, list):
             raw_children = props.get("children")
@@ -448,11 +492,15 @@ def _normalize_create_surface(message: Dict[str, Any]) -> Dict[str, Any]:
                 nodes[node_id] = normalized
                 order.append(node_id)
             valid_ids.add(node_id)
-        for child in children:
-            walk(child)
+        for child_index, child in enumerate(children):
+            walk(
+                child,
+                parent_id=node_id if isinstance(node_id, str) else parent_id,
+                sibling_index=child_index,
+            )
 
-    for component in surface["components"]:
-        walk(component)
+    for component_index, component in enumerate(surface["components"]):
+        walk(component, sibling_index=component_index)
 
     # Pass 2: emit the flat list, pruning each node's child refs to valid ids.
     # If an invalid nested node is dropped, promote its valid descendants to
@@ -464,6 +512,8 @@ def _normalize_create_surface(message: Dict[str, Any]) -> Dict[str, Any]:
             return []
 
         child_id = child.get("id")
+        if not isinstance(child_id, str) or not child_id:
+            child_id = generated_ids_by_object.get(id(child))
         child_props = child.get("props")
         child_props = child_props if isinstance(child_props, dict) else {}
         child_type = _resolve_component_type(
@@ -877,12 +927,17 @@ class OpenRouterAdapter(ModelAdapter):
     default_base_url = DEFAULT_BASE_URL
     timeout_env = "OPENROUTER_TIMEOUT"
 
-    def __init__(self, astryx_provider: Optional[AstryxCLIProvider] = None) -> None:
+    def __init__(
+        self,
+        astryx_provider: Optional[AstryxCLIProvider] = None,
+        image_search_provider: Optional[OpenverseImageSearchProvider] = None,
+    ) -> None:
         self.api_key = os.getenv(self.api_key_env)
         self.model = os.getenv(self.model_env, self.default_model)
         self.base_url = os.getenv(self.base_url_env, self.default_base_url).rstrip("/")
         self.timeout = _configured_timeout(self.timeout_env)
         self.astryx_provider = astryx_provider or get_astryx_cli_provider()
+        self.image_search_provider = image_search_provider or OpenverseImageSearchProvider()
 
     async def available(self) -> bool:
         return bool(self.api_key)
@@ -934,10 +989,12 @@ class OpenRouterAdapter(ModelAdapter):
         total_usage: Dict[str, int] = {}
         attempt = 0
         tool_rounds = 0
+        request_in_scope: Optional[bool] = None
         research_required: Optional[bool] = None
         research_reason: Optional[str] = None
         research_calls: List[Dict[str, Any]] = []
         research_context_chars = 0
+        scope_refusal_retried = False
         required_but_missing = False
         usage_events: List[Dict[str, Any]] = []
         usage_logged = False
@@ -956,7 +1013,7 @@ class OpenRouterAdapter(ModelAdapter):
             return summary
 
         while attempt < _MAX_ATTEMPTS:
-            decision_required = research_required is None
+            decision_required = request_in_scope is None
             body: Dict[str, Any] = {
                 "model": self.model,
                 "messages": list(history),
@@ -964,13 +1021,13 @@ class OpenRouterAdapter(ModelAdapter):
                 "stream": True,
                 "stream_options": {"include_usage": True},
                 "tools": [
-                    *([_research_decision_tool()] if decision_required else []),
+                    *([_request_decision_tool()] if decision_required else []),
                     *self.astryx_provider.tool_definitions(),
                 ],
                 "tool_choice": (
                     {
                         "type": "function",
-                        "function": {"name": "buildui_research_decision"},
+                        "function": {"name": "buildui_request_decision"},
                     }
                     if decision_required
                     else "auto"
@@ -986,6 +1043,7 @@ class OpenRouterAdapter(ModelAdapter):
                 previous_nodes: Dict[str, Dict[str, Any]] = {}
                 progress_started = False
                 attempt_usage: Optional[Dict[str, int]] = None
+                completion_finish_reason: Optional[str] = None
                 async with httpx.AsyncClient(timeout=self.timeout) as client:
                     async with client.stream(
                         "POST",
@@ -1007,6 +1065,11 @@ class OpenRouterAdapter(ModelAdapter):
                                         non_stream_content = _extract_completion_content(non_stream_payload)
                                         if non_stream_content:
                                             streamed_raw = non_stream_content
+                                        choices = non_stream_payload.get("choices")
+                                        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                                            finish_reason = choices[0].get("finish_reason")
+                                            if isinstance(finish_reason, str):
+                                                completion_finish_reason = finish_reason
                                     continue
                                 data = line[5:].strip()
                                 if data == "[DONE]":
@@ -1026,6 +1089,9 @@ class OpenRouterAdapter(ModelAdapter):
                                 if not isinstance(choices, list) or not choices:
                                     continue
                                 choice = choices[0]
+                                finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+                                if isinstance(finish_reason, str):
+                                    completion_finish_reason = finish_reason
                                 delta = choice.get("delta") if isinstance(choice, dict) else None
                                 if not isinstance(delta, dict) and isinstance(choice, dict):
                                     message = choice.get("message")
@@ -1139,6 +1205,26 @@ class OpenRouterAdapter(ModelAdapter):
                     research=_research_summary(research_required, research_calls, required_but_missing=required_but_missing, reason=research_reason),
                 )
 
+            if completion_finish_reason == "length":
+                return LLMResult(
+                    text=None,
+                    a2ui=None,
+                    provider=self.name,
+                    ok=False,
+                    error=(
+                        "Model response was truncated by provider token limit; the existing canvas was left unchanged. "
+                        "Retry with a shorter request."
+                    ),
+                    usage=total_usage or None,
+                    usage_breakdown=usage_payload(),
+                    research=_research_summary(
+                        research_required,
+                        research_calls,
+                        required_but_missing=required_but_missing,
+                        reason=research_reason,
+                    ),
+                )
+
             ordered_tool_calls = [
                 streamed_tool_calls[index]
                 for index in sorted(streamed_tool_calls)
@@ -1169,22 +1255,38 @@ class OpenRouterAdapter(ModelAdapter):
                     except (TypeError, json.JSONDecodeError):
                         arguments = None
 
-                    if call["name"] == "buildui_research_decision":
-                        if research_required is not None:
+                    if call["name"] == "buildui_request_decision":
+                        if request_in_scope is not None:
                             tool_result = {
                                 "status": "already_decided",
+                                "in_scope": request_in_scope,
                                 "required": research_required,
                                 "reason": research_reason,
                             }
                         else:
-                            decision_required_value, research_reason, decision_recovered = (
-                                normalize_decision_arguments(arguments, prompt)
+                            (
+                                request_in_scope,
+                                decision_required_value,
+                                research_reason,
+                                decision_recovered,
+                            ) = (
+                                normalize_request_decision_arguments(arguments, prompt)
                             )
                             research_required = decision_required_value
                             required_but_missing = False
-                            if not research_required:
+                            if not request_in_scope:
+                                tool_result = {
+                                    "status": "out_of_scope",
+                                    "in_scope": False,
+                                    "required": False,
+                                    "reason": research_reason,
+                                }
+                                if decision_recovered:
+                                    tool_result["decision_recovered"] = True
+                            elif not research_required:
                                 tool_result = {
                                     "status": "not_required",
+                                    "in_scope": True,
                                     "reason": research_reason,
                                 }
                                 if decision_recovered:
@@ -1225,6 +1327,7 @@ class OpenRouterAdapter(ModelAdapter):
                                 required_but_missing = lookup_status not in {"success", "partial"}
                                 tool_result = {
                                     "status": "required",
+                                    "in_scope": True,
                                     "reason": research_reason,
                                     "lookup": {
                                         "tool": lookup_name,
@@ -1256,50 +1359,56 @@ class OpenRouterAdapter(ModelAdapter):
                         "astryx_template",
                         "astryx_build",
                     }:
-                        if research_required is not True:
-                            research_required = True
-                            research_reason = research_reason or (
-                                "The model selected a relevant Astryx lookup while designing the UI."
-                            )
-                        if len(research_calls) >= _MAX_TOOL_CALLS:
-                            required_but_missing = not _has_research_data(research_calls)
-                            research_calls.append({
-                                "tool": call["name"],
-                                "status": "failed",
-                                "code": "tool_call_limit",
-                            })
+                        if request_in_scope is not True:
                             tool_result = {
                                 "status": "failed",
-                                "error": "Per-request Astryx tool-call limit reached.",
+                                "error": "The request must be classified in scope before Astryx research.",
                             }
                         else:
-                            tool_started = time.perf_counter()
-                            try:
-                                tool_result = await self.astryx_provider.execute(call["name"], arguments)
-                            except (OSError, RuntimeError, asyncio.TimeoutError, ValueError) as exc:
+                            if research_required is not True:
+                                research_required = True
+                                research_reason = research_reason or (
+                                    "The model selected a relevant Astryx lookup while designing the UI."
+                                )
+                            if len(research_calls) >= _MAX_TOOL_CALLS:
+                                required_but_missing = not _has_research_data(research_calls)
+                                research_calls.append({
+                                    "tool": call["name"],
+                                    "status": "failed",
+                                    "code": "tool_call_limit",
+                                })
                                 tool_result = {
                                     "status": "failed",
-                                    "error": f"Astryx provider failed: {type(exc).__name__}",
+                                    "error": "Per-request Astryx tool-call limit reached.",
                                 }
-                            if not isinstance(tool_result, dict):
-                                tool_result = {
-                                    "status": "failed",
-                                    "error": "Astryx provider returned an invalid result.",
-                                }
-                            call_status = tool_result.get("status", "failed")
-                            tool_context_chars = len(json.dumps(tool_result, ensure_ascii=False))
-                            research_calls.append({
-                                "tool": call["name"],
-                                "status": call_status,
-                                "code": tool_result.get("code"),
-                                "error_type": tool_result.get("error_type"),
-                                "cli_version": tool_result.get("cli_version"),
-                                "duration_ms": round((time.perf_counter() - tool_started) * 1000, 1),
-                                "result_chars": tool_context_chars,
-                                "context_chars": tool_context_chars,
-                            })
-                            if call_status in {"success", "partial"}:
-                                required_but_missing = False
+                            else:
+                                tool_started = time.perf_counter()
+                                try:
+                                    tool_result = await self.astryx_provider.execute(call["name"], arguments)
+                                except (OSError, RuntimeError, asyncio.TimeoutError, ValueError) as exc:
+                                    tool_result = {
+                                        "status": "failed",
+                                        "error": f"Astryx provider failed: {type(exc).__name__}",
+                                    }
+                                if not isinstance(tool_result, dict):
+                                    tool_result = {
+                                        "status": "failed",
+                                        "error": "Astryx provider returned an invalid result.",
+                                    }
+                                call_status = tool_result.get("status", "failed")
+                                tool_context_chars = len(json.dumps(tool_result, ensure_ascii=False))
+                                research_calls.append({
+                                    "tool": call["name"],
+                                    "status": call_status,
+                                    "code": tool_result.get("code"),
+                                    "error_type": tool_result.get("error_type"),
+                                    "cli_version": tool_result.get("cli_version"),
+                                    "duration_ms": round((time.perf_counter() - tool_started) * 1000, 1),
+                                    "result_chars": tool_context_chars,
+                                    "context_chars": tool_context_chars,
+                                })
+                                if call_status in {"success", "partial"}:
+                                    required_but_missing = False
                     else:
                         tool_result = {
                             "status": "failed",
@@ -1309,7 +1418,7 @@ class OpenRouterAdapter(ModelAdapter):
                     tool_content = json.dumps(tool_result, ensure_ascii=False)
                     decision_lookup = (
                         tool_result.get("lookup")
-                        if call["name"] == "buildui_research_decision"
+                        if call["name"] == "buildui_request_decision"
                         and isinstance(tool_result, dict)
                         else None
                     )
@@ -1348,15 +1457,29 @@ class OpenRouterAdapter(ModelAdapter):
                         await progress_callback({
                             "type": "console",
                             "payload": {
-                                "level": "info" if tool_result.get("status") in {"success", "required", "not_required"} else "warning",
+                                "level": "info" if tool_result.get("status") in {"success", "required", "not_required", "out_of_scope"} else "warning",
                                 "message": f"{call['name']}: {tool_result.get('status', 'failed')}",
                                 "data": {
                                     "code": tool_result.get("code"),
                                     "error_type": tool_result.get("error_type"),
                                     "cli_version": tool_result.get("cli_version"),
+                                    "in_scope": tool_result.get("in_scope"),
                                 },
                             },
                         })
+                    if call["name"] == "buildui_request_decision" and not request_in_scope:
+                        return LLMResult(
+                            text=_OUT_OF_SCOPE_RESPONSE,
+                            a2ui=None,
+                            provider=self.name,
+                            usage=total_usage or None,
+                            usage_breakdown=usage_payload(),
+                            research=_research_summary(
+                                False,
+                                [],
+                                reason=research_reason,
+                            ),
+                        )
                 history.append({
                     "role": "assistant",
                     "content": None,
@@ -1397,6 +1520,27 @@ class OpenRouterAdapter(ModelAdapter):
                         )
                         required_but_missing = True
                         research_repair = True
+                    elif (
+                        parsed["answer"].strip().startswith(_SCOPE_REFUSAL_PREFIX)
+                        and not scope_refusal_retried
+                    ):
+                        scope_refusal_retried = True
+                        repair_error = (
+                            "The previous answer applied the scope refusal. Re-evaluate the USER REQUEST "
+                            "only: refuse only if it explicitly asks to explain, debug, or review source code, "
+                            "or requests a wholly unrelated task. A2UI/JSON examples, canvas context, and "
+                            "research results are not source-code requests. If the USER REQUEST asks to "
+                            "create or edit website UI, return that A2UI result now."
+                        )
+                        repair_previous_output = _strip_code_fences(raw)
+                    elif parsed["answer"].strip().startswith(_SCOPE_REFUSAL_PREFIX):
+                        repair_error = (
+                            "The model repeated the scope refusal after it was explicitly instructed to "
+                            "re-evaluate the USER REQUEST. Do not repeat that answer. Since this is a "
+                            "website UI request, return valid BuildUI A2UI createSurface or updateComponents "
+                            "instead of plain text."
+                        )
+                        repair_previous_output = _strip_code_fences(raw)
                     else:
                         return LLMResult(
                             text=parsed["answer"].strip(),
@@ -1415,11 +1559,11 @@ class OpenRouterAdapter(ModelAdapter):
                 elif _is_a2ui_envelope(parsed):
                     if research_required is None:
                         repair_error = (
-                            "Before returning A2UI, call buildui_research_decision and state whether "
-                            "Astryx research is required."
+                            "Before returning A2UI, call buildui_request_decision and state whether "
+                            "the request is in scope and Astryx research is required."
                         )
                         required_but_missing = True
-                        research_reason = "Model did not invoke the required research decision tool."
+                        research_reason = "Model did not invoke the required request decision tool."
                         research_repair = True
                     elif research_required and not research_calls:
                         repair_error = (
@@ -1438,6 +1582,19 @@ class OpenRouterAdapter(ModelAdapter):
                         candidate = sanitize_message(parsed)
                         if "createSurface" in candidate:
                             candidate = polish_create_surface(candidate)
+                        image_warnings = await hydrate_missing_image_sources(
+                            candidate,
+                            self.image_search_provider,
+                        )
+                        if image_warnings and progress_callback:
+                            await progress_callback({
+                                "type": "console",
+                                "payload": {
+                                    "level": "warning",
+                                    "message": "Some image assets could not be retrieved and were omitted.",
+                                    "data": image_warnings,
+                                },
+                            })
                         report = validate_and_report(candidate, prompt)
                         if report.valid:
                             return LLMResult(

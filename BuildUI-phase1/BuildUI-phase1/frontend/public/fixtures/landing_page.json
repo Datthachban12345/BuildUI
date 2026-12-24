@@ -1,0 +1,199 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "page-studio",
+    "catalogId": "astryx-web-v1",
+    "title": "Minimalist Photography Studio (Apple Style)",
+    "components": [
+      {
+        "id": "root",
+        "component": "Container",
+        "props": { "maxWidth": "xl", "padding": "none" },
+        "children": ["navbar", "hero-section", "services-section", "pricing-section", "contact-section", "footer"]
+      },
+      {
+        "id": "navbar",
+        "component": "Row",
+        "props": { "justify": "between", "align": "center", "className": "px-8 py-5 border-b border-zinc-200/80 bg-white/80 backdrop-blur-md" },
+        "children": ["nav-brand", "nav-links"]
+      },
+      {
+        "id": "nav-brand",
+        "component": "Heading",
+        "props": { "level": 3, "text": "LUMEN STUDIO", "className": "text-sm tracking-widest font-semibold text-zinc-900" }
+      },
+      {
+        "id": "nav-links",
+        "component": "Row",
+        "props": { "gap": "md" },
+        "children": ["btn-services", "btn-contact"]
+      },
+      {
+        "id": "btn-services",
+        "component": "Button",
+        "props": { "label": "Dịch vụ", "variant": "ghost", "size": "sm" }
+      },
+      {
+        "id": "btn-contact",
+        "component": "Button",
+        "props": { "label": "Đặt lịch chụp", "variant": "primary", "size": "sm" }
+      },
+      {
+        "id": "hero-section",
+        "component": "Container",
+        "props": { "className": "px-8 py-24 text-center max-w-4xl mx-auto space-y-6" },
+        "children": ["hero-pill", "hero-title", "hero-subtitle", "hero-actions"]
+      },
+      {
+        "id": "hero-pill",
+        "component": "Badge",
+        "props": { "label": "Nhiếp ảnh Chân dung & Không gian", "variant": "neutral" }
+      },
+      {
+        "id": "hero-title",
+        "component": "Heading",
+        "props": {
+          "level": 1,
+          "text": "Bắt trọn khoảnh khắc tĩnh lặng giữa chuyển động",
+          "className": "text-5xl font-semibold tracking-tight text-zinc-950 leading-tight"
+        }
+      },
+      {
+        "id": "hero-subtitle",
+        "component": "Text",
+        "props": {
+          "text": "Chuyên về hình ảnh thời trang cao cấp, kiến trúc không gian và chân dung nghệ thuật với ánh sáng tự nhiên tinh tế.",
+          "className": "text-lg text-zinc-600 font-normal max-w-2xl mx-auto leading-relaxed"
+        }
+      },
+      {
+        "id": "hero-actions",
+        "component": "Row",
+        "props": { "justify": "center", "gap": "md", "className": "pt-4" },
+        "children": ["cta-primary", "cta-secondary"]
+      },
+      {
+        "id": "cta-primary",
+        "component": "Button",
+        "props": { "label": "Xem Portfolio", "variant": "primary", "size": "md" }
+      },
+      {
+        "id": "cta-secondary",
+        "component": "Button",
+        "props": { "label": "Bảng giá chi tiết", "variant": "outline", "size": "md" }
+      },
+      {
+        "id": "services-section",
+        "component": "Container",
+        "props": { "className": "px-8 py-20 max-w-6xl mx-auto" },
+        "children": ["services-header", "services-grid"]
+      },
+      {
+        "id": "services-header",
+        "component": "Heading",
+        "props": { "level": 2, "text": "Dịch vụ tiêu biểu", "className": "text-2xl font-semibold text-zinc-900 mb-10 text-center tracking-tight" }
+      },
+      {
+        "id": "services-grid",
+        "component": "Grid",
+        "props": { "cols": { "base": 1, "sm": 2, "lg": 3 }, "gap": "lg" },
+        "children": ["service-card-1", "service-card-2", "service-card-3"]
+      },
+      {
+        "id": "service-card-1",
+        "component": "Card",
+        "props": {
+          "title": "Chân dung Nghệ thuật",
+          "description": "Studio và ngoại cảnh phục vụ bìa tạp chí, ấn phẩm truyền thông và thương hiệu cá nhân đẳng cấp."
+        }
+      },
+      {
+        "id": "service-card-2",
+        "component": "Card",
+        "props": {
+          "title": "Không gian Kiến trúc",
+          "description": "Tư liệu nhiếp ảnh chuẩn mực cho công trình nhà ở cao cấp và không gian thương mại hiện đại."
+        }
+      },
+      {
+        "id": "service-card-3",
+        "component": "Card",
+        "props": {
+          "title": "Bản in Nghệ thuật",
+          "description": "Bản in ấn phẩm giới hạn trên chất liệu giấy cotton chuẩn bảo tàng lưu trữ quốc tế."
+        }
+      },
+      {
+        "id": "pricing-section",
+        "component": "Container",
+        "props": { "className": "px-8 py-20 border-t border-zinc-200/80 max-w-5xl mx-auto text-center" },
+        "children": ["pricing-header", "pricing-grid"]
+      },
+      {
+        "id": "pricing-header",
+        "component": "Heading",
+        "props": { "level": 2, "text": "Bảng giá buổi chụp", "className": "text-3xl font-semibold text-zinc-950 mb-10 tracking-tight" }
+      },
+      {
+        "id": "pricing-grid",
+        "component": "Grid",
+        "props": { "cols": { "base": 1, "lg": 2 }, "gap": "lg" },
+        "children": ["price-card-standard", "price-card-editorial"]
+      },
+      {
+        "id": "price-card-standard",
+        "component": "Card",
+        "props": {
+          "title": "Gói Studio Tiêu chuẩn",
+          "description": "$450 · Buổi chụp 2 tiếng · 15 ảnh chỉnh sửa chất lượng cao · 2 trang phục · Trả file gốc ngay trong ngày",
+          "className": "text-left"
+        }
+      },
+      {
+        "id": "price-card-editorial",
+        "component": "Card",
+        "props": {
+          "title": "Gói Thương mại Trọn ngày",
+          "description": "$1,800 · Chụp trọn ngày tại địa điểm · Toàn quyền bản quyền thương mại · Chỉ đạo nghệ thuật & Stylist",
+          "className": "text-left border-zinc-900 shadow-md"
+        }
+      },
+      {
+        "id": "contact-section",
+        "component": "Container",
+        "props": { "className": "px-8 py-20 max-w-xl mx-auto text-center space-y-6" },
+        "children": ["contact-title", "contact-email-input", "contact-btn"]
+      },
+      {
+        "id": "contact-title",
+        "component": "Heading",
+        "props": { "level": 2, "text": "Liên hệ đặt lịch", "className": "text-2xl font-semibold text-zinc-950 tracking-tight" }
+      },
+      {
+        "id": "contact-email-input",
+        "component": "Input",
+        "props": { "placeholder": "Nhập địa chỉ email của bạn...", "type": "email" }
+      },
+      {
+        "id": "contact-btn",
+        "component": "Button",
+        "props": { "label": "Gửi yêu cầu đặt lịch", "variant": "primary", "size": "md" }
+      },
+      {
+        "id": "footer",
+        "component": "Container",
+        "props": { "className": "px-8 py-10 border-t border-zinc-200/80 text-center text-xs text-zinc-500" },
+        "children": ["footer-text"]
+      },
+      {
+        "id": "footer-text",
+        "component": "Text",
+        "props": { "text": "© 2026 Lumen Studio. All rights reserved. Thiết kế theo phong cách Apple tối giản.", "className": "text-zinc-500" }
+      }
+    ],
+    "dataModel": {
+      "bookingEmail": "",
+      "selectedPackage": "Standard"
+    }
+  }
+}

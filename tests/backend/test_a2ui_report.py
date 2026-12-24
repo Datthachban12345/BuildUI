@@ -21,6 +21,65 @@ def test_hard_tree_error_blocks_candidate():
     assert report.findings == []
 
 
+def test_empty_cards_and_missing_requested_sections_block_candidate():
+    prompt = (
+        "Thêm khu vực sản phẩm bán chạy, chương trình khuyến mãi, "
+        "đánh giá của khách hàng và thông tin liên hệ ở cuối trang."
+    )
+    report = validate_and_report(_surface([
+        {"id": "root", "component": "Container", "children": ["navbar", "hero", "categories"]},
+        {"id": "navbar", "component": "Container"},
+        {"id": "hero", "component": "Container", "children": ["hero-title"]},
+        {"id": "hero-title", "component": "Heading", "props": {"text": "Công nghệ hiện đại"}},
+        {
+            "id": "categories",
+            "component": "Container",
+            "children": ["categories-title", "categories-grid"],
+        },
+        {"id": "categories-title", "component": "Heading", "props": {"text": "Danh mục phổ biến"}},
+        {
+            "id": "categories-grid",
+            "component": "Grid",
+            "props": {"cols": {"base": 1, "lg": 2}},
+            "children": ["empty-card-1", "empty-card-2"],
+        },
+        {"id": "empty-card-1", "component": "Card"},
+        {"id": "empty-card-2", "component": "Card"},
+    ]), prompt)
+
+    assert not report.valid
+    messages = [error["message"] for error in report.hard_errors]
+    assert any("Card 'empty-card-1' has no visible" in message for message in messages)
+    assert any("Top-level section 'navbar' has no visible content" in message for message in messages)
+    assert any("best-selling products section" in message for message in messages)
+    assert any("promotions section" in message for message in messages)
+    assert any("customer reviews section" in message for message in messages)
+    assert any("footer contact information section" in message for message in messages)
+
+
+def test_requested_sections_with_visible_content_are_accepted():
+    prompt = (
+        "Có thanh điều hướng, khu vực sản phẩm bán chạy, chương trình khuyến mãi, "
+        "đánh giá của khách hàng và thông tin liên hệ ở cuối trang."
+    )
+    report = validate_and_report(_surface([
+        {"id": "root", "component": "Container", "children": ["navbar", "products", "promotions", "reviews", "footer"]},
+        {"id": "navbar", "component": "Container", "children": ["brand"]},
+        {"id": "brand", "component": "Text", "props": {"text": "Tech Store"}},
+        {"id": "products", "component": "Container", "children": ["products-heading", "product-card"]},
+        {"id": "products-heading", "component": "Heading", "props": {"text": "Sản phẩm bán chạy"}},
+        {"id": "product-card", "component": "Card", "props": {"title": "Laptop"}},
+        {"id": "promotions", "component": "Container", "children": ["promotion-copy"]},
+        {"id": "promotion-copy", "component": "Text", "props": {"text": "Ưu đãi mùa hè"}},
+        {"id": "reviews", "component": "Container", "children": ["review-copy"]},
+        {"id": "review-copy", "component": "Text", "props": {"text": "Đánh giá khách hàng"}},
+        {"id": "footer", "component": "Container", "children": ["contact-copy"]},
+        {"id": "contact-copy", "component": "Text", "props": {"text": "Thông tin liên hệ"}},
+    ]), prompt)
+
+    assert report.valid
+
+
 def test_grid_responsive_contract_is_a_finding_and_candidate_is_preserved():
     report = validate_and_report(_surface([
         {"id": "root", "component": "Container", "children": ["grid"]},

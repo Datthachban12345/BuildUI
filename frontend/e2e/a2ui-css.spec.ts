@@ -264,3 +264,62 @@ test('sibling Cards keep price baselines top-aligned and trailing CTAs bottom-al
   expect(Math.abs(metrics.ctas[0].bottom - metrics.ctas[2].bottom)).toBeLessThanOrEqual(1);
   expect(Math.abs(metrics.ctas[1].bottom - metrics.ctas[2].bottom)).toBeLessThanOrEqual(1);
 });
+
+test('w-full form fields fill an aligned Column without stretching other children', async ({ page }) => {
+  const formSurface: A2UIMessage = {
+    version: '1.0',
+    createSurface: {
+      surfaceId: 'column-form-width',
+      catalogId: 'astryx-web-v1',
+      title: 'Form Width',
+      components: [
+        { id: 'root', component: 'Container', props: { maxWidth: 'full' }, children: ['form-column', 'start-column'] },
+        { id: 'form-column', component: 'Column', props: { align: 'start', gap: 'md' }, children: ['form-input', 'form-submit'] },
+        { id: 'form-input', component: 'Input', props: { placeholder: 'Họ và tên', type: 'text', className: 'w-full' } },
+        { id: 'form-submit', component: 'Button', props: { label: 'Gửi yêu cầu', variant: 'primary', className: 'w-full' } },
+        { id: 'start-column', component: 'Column', props: { align: 'start', gap: 'md' }, children: ['start-input'] },
+        { id: 'start-input', component: 'Input', props: { placeholder: 'Compact input', type: 'text' } },
+      ],
+    },
+  };
+
+  await page.route('**/api/agent/chat', async (route) => {
+    const body = [
+      `data: ${JSON.stringify({ type: 'a2ui', payload: formSurface })}\n\n`,
+      'data: [DONE]\n\n',
+    ].join('');
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body,
+    });
+  });
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/');
+  const prompt = page.getByPlaceholder('Nhắn tin hoặc hỏi điều bạn cần...');
+  await prompt.fill('Tạo form đặt lịch');
+  await prompt.press('Enter');
+  await expect(page.locator('[data-a2ui-id="form-input"]')).toBeVisible();
+  await expect(page.locator('[data-a2ui-id="form-submit"]')).toBeVisible();
+  await expect(page.locator('[data-a2ui-id="start-input"]')).toBeVisible();
+
+  const widths = await page.evaluate(() => {
+    const width = (selector: string) => {
+      const element = document.querySelector(selector);
+      if (!element) throw new Error(`Missing ${selector}`);
+      return element.getBoundingClientRect().width;
+    };
+    return {
+      column: width('[data-a2ui-id="form-column"]'),
+      input: width('[data-a2ui-id="form-input"]'),
+      button: width('[data-a2ui-id="form-submit"]'),
+      compact: width('[data-a2ui-id="start-input"]'),
+    };
+  });
+
+  expect(widths.column).toBeGreaterThan(300);
+  expect(Math.abs(widths.input - widths.column)).toBeLessThanOrEqual(1);
+  expect(Math.abs(widths.button - widths.column)).toBeLessThanOrEqual(1);
+  expect(widths.compact).toBeLessThan(widths.input * 0.75);
+});

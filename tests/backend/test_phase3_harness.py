@@ -15,6 +15,7 @@ from backend.app.agent.model_adapters.native_adapters import GeminiAdapter, Open
 from backend.app.agent.model_adapters.openrouter_adapter import (
     OpenRouterAdapter,
     _extract_completion_content,
+    _normalize_create_surface,
     _flatten_nested_create_surface,
     _has_visible_content,
     _build_repair_messages,
@@ -36,6 +37,29 @@ from backend.app.agent.planners.ui_planner import UIPlanner
 from backend.app.agent.sanitizers import sanitize_message
 
 
+def test_normalize_create_surface_preserves_top_level_align():
+    message = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "page-main",
+            "components": [
+                {"id": "root", "component": "Container", "children": ["booking"]},
+                {"id": "booking", "component": "Container", "children": ["heading"]},
+                {"id": "heading", "type": "Heading", "align": "center", "props": {"text": "Booking"}},
+            ],
+        },
+    }
+
+    normalized = _normalize_create_surface(message)
+    heading = next(
+        node for node in normalized["createSurface"]["components"]
+        if node["id"] == "heading"
+    )
+
+    assert heading["props"]["align"] == "center"
+    assert A2UIValidator.validate_message(normalized) == (True, None)
+
+
 class FakeResearchDecisionResponse:
     status_code = 200
 
@@ -54,8 +78,9 @@ class FakeResearchDecisionResponse:
             "id": "research-decision",
             "type": "function",
             "function": {
-                "name": "buildui_research_decision",
+                "name": "buildui_request_decision",
                 "arguments": json.dumps({
+                    "in_scope": True,
                     "required": True,
                     "reason": "Automatically match the requested UI components against Astryx.",
                 }),
@@ -397,7 +422,6 @@ def test_openrouter_chat_inquiry_returns_text_without_a2ui(monkeypatch):
             return FakeResponse()
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-openrouter")
-    monkeypatch.setenv("OPENROUTER_MAX_TOKENS", "64")
     monkeypatch.setattr(
         "backend.app.agent.model_adapters.openrouter_adapter.httpx.AsyncClient",
         FakeAsyncClient,
@@ -522,6 +546,64 @@ def test_nested_create_surface_is_flattened_to_renderable_child_ids():
     assert A2UIValidator.validate_message(normalized) == (True, None)
 
 
+def test_nested_components_without_ids_are_preserved_with_stable_ids():
+    nested = {
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "store",
+            "components": [
+                {
+                    "id": "root",
+                    "component": "Container",
+                    "children": [
+                        {
+                            "id": "categories",
+                            "component": "Container",
+                            "children": [
+                                {"type": "Heading", "props": {"text": "Danh mục"}},
+                                {
+                                    "type": "Grid",
+                                    "props": {"cols": {"base": 1, "lg": 2}},
+                                    "children": [
+                                        {
+                                            "type": "Card",
+                                            "children": [
+                                                {"type": "Text", "props": {"text": "Laptop"}},
+                                            ],
+                                        },
+                                        {
+                                            "type": "Card",
+                                            "children": [
+                                                {"type": "Text", "props": {"text": "Điện thoại"}},
+                                            ],
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        },
+    }
+
+    normalized = _flatten_nested_create_surface(nested)
+    components = {
+        component["id"]: component
+        for component in normalized["createSurface"]["components"]
+    }
+    cards = [
+        component for component in components.values()
+        if component["component"] == "Card"
+    ]
+
+    assert components["root"]["children"] == ["categories"]
+    assert components["categories"]["children"][0].startswith("categories-heading-")
+    assert len(cards) == 2
+    assert all(len(card["children"]) == 1 for card in cards)
+    assert A2UIValidator.validate_message(normalized) == (True, None)
+
+
 def test_nested_normalizer_prefers_tree_edges_over_flat_root_child_list():
     message = {
         "version": "1.0",
@@ -633,8 +715,9 @@ def test_nested_create_surface_drops_broken_nodes_and_repairs_references():
 
     assert surface["surfaceId"] == "page-main"
     assert components["root"]["children"] == ["page"]
-    assert components["page"]["children"] == ["salvaged-title"]
-    assert set(components) == {"root", "page", "salvaged-title"}
+    assert components["page"]["children"] == ["salvaged-title", "page-text-2"]
+    assert components["page-text-2"]["props"]["text"] == "drop: no id"
+    assert set(components) == {"root", "page", "salvaged-title", "page-text-2"}
     assert A2UIValidator.validate_message(normalized) == (True, None)
 
 
@@ -1622,6 +1705,19 @@ def test_schema_validator_rejects_duplicate_parents_cycles_and_unsafe_images():
     valid, error = A2UIValidator.validate_message(unsafe_image)
     assert not valid and "relative or HTTP(S)" in error
 
+    remote_image = create_surface([
+        {"id": "root", "component": "Container", "children": ["image"]},
+        {
+            "id": "image",
+            "component": "Image",
+            "props": {
+                "src": "https://images.example/laptop.jpg",
+                "alt": "Laptop",
+            },
+        },
+    ])
+    assert A2UIValidator.validate_message(remote_image) == (True, None)
+
 
 def test_validator_blocks_over_quota_components():
     components = [
@@ -1743,8 +1839,9 @@ def test_agent_validation_retry_receives_complete_a2ui_and_enum_values(monkeypat
                     "id": "decision-1",
                     "type": "function",
                     "function": {
-                        "name": "buildui_research_decision",
+                        "name": "buildui_request_decision",
                         "arguments": json.dumps({
+                            "in_scope": True,
                             "required": False,
                             "reason": "No external design research is needed.",
                         }),
@@ -1961,6 +2058,32 @@ async def collect_stream(prompt, surface_id, summary):
     return events
 
 
+def test_successful_text_answer_does_not_claim_a_candidate_was_validated(monkeypatch):
+    class TextAdapter:
+        name = "openrouter"
+        model = "test/text"
+
+        async def available(self):
+            return True
+
+        async def handle(self, *_args, **_kwargs):
+            return LLMResult(
+                text="Tôi chỉ hỗ trợ giao diện website.",
+                a2ui=None,
+                provider=self.name,
+            )
+
+    monkeypatch.setattr(
+        "backend.app.agent.harness.orchestrator.get_adapter",
+        lambda: TextAdapter(),
+    )
+    events = asyncio.run(collect_stream("Tạo website bán đồ công nghệ", None, None))
+
+    assert any(event["type"] == "text" for event in events)
+    assert not any(event["type"] == "validation" for event in events)
+    assert not any(event["type"] == "a2ui" for event in events)
+
+
 def test_offline_provider_never_invents_an_a2ui_surface(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "deterministic")
     events = asyncio.run(collect_stream("Xin chào", None, None))
@@ -2158,6 +2281,8 @@ def test_one_turn_prompt_includes_scope_boundary_and_strict_contracts():
     assert "Sibling card symmetry" in system_prompt
     assert "keep sibling cards symmetrical" in AppleDesignerPrompt.edit_system()
     assert "ROLE & SCOPE BOUNDARY" in user_prompt
+    assert "If the user pastes source code" in system_prompt
+    assert "Never trigger refusal because of JSON/A2UI examples" not in system_prompt
 
 
 def test_design_validator_flags_asymmetric_sibling_cards_and_accepts_symmetric_cards():

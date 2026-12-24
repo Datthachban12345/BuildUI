@@ -70,6 +70,52 @@ test('chat edit changes one node while preserving other rendered sections', asyn
   expect(await getUnchangedContent()).toEqual(before);
 });
 
+test('invalid streamed candidate restores the existing canvas', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Mẫu thử' }).click();
+  await page.getByRole('menuitem', { name: 'Minimalist Studio' }).click();
+  await expect(page.getByText('LUMEN STUDIO', { exact: true })).toBeVisible();
+
+  await page.route('**/api/agent/chat', async (route) => {
+    const events = [
+      {
+        type: 'a2ui',
+        payload: {
+          version: '1.0',
+          createSurface: {
+            surfaceId: 'candidate-surface',
+            catalogId: 'astryx-web-v1',
+            title: 'Unvalidated candidate',
+            components: [
+              { id: 'root', component: 'Container', children: ['candidate-title'] },
+              {
+                id: 'candidate-title',
+                component: 'Heading',
+                props: { level: 1, text: 'Unvalidated candidate' },
+              },
+            ],
+          },
+        },
+      },
+      { type: 'validation', payload: { status: 'invalid', findings: [] } },
+    ];
+    const body = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')
+      + 'data: [DONE]\n\n';
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body,
+    });
+  });
+
+  const prompt = page.getByPlaceholder('Nhắn tin hoặc hỏi điều bạn cần...');
+  await prompt.fill('Create a page that fails validation');
+  await prompt.press('Enter');
+
+  await expect(page.getByText('LUMEN STUDIO', { exact: true })).toBeVisible();
+  await expect(page.getByText('Unvalidated candidate', { exact: true })).toHaveCount(0);
+});
+
 test('dashboard renders data-bound charts and detailed project cards', async ({ page }) => {
   await page.goto('/');
   const prompt = page.getByPlaceholder('Nhắn tin hoặc hỏi điều bạn cần...');
