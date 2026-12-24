@@ -141,12 +141,16 @@ export class A2UIRuntime {
         };
       }
       const normalized = this.normalizeComponentTree(Object.values(updatedMap));
+      const dataModel = payload.dataModel === undefined
+        ? currentState.dataModel
+        : { ...currentState.dataModel, ...payload.dataModel };
 
       return {
         ...currentState,
         components: normalized.components,
         rootId: normalized.rootId,
         styles: payload.styles === undefined ? currentState.styles : payload.styles,
+        dataModel,
       };
     }
 

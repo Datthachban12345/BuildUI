@@ -296,6 +296,10 @@ Never use arbitrary spacing values.
   stable key, point dataPath at that key, and list the record fields in columns.
 - For a table added by an updateComponents edit, use DataTable.props.data for
   inline records so the new table is complete in the same surgical update.
+- For every Chart included in an updateComponents edit, include its referenced
+  non-empty records under updateComponents.dataModel[dataPath]. The host merges
+  these keys into the current canvas dataModel, and the chart is rejected if its
+  dataset is missing or invalid.
 - For any Input: bind via dataPath to a key initialized in dataModel
   (e.g. dataModel.contactEmail = ""). Nested paths are allowed (e.g.
   `auth.loginEmail`) and must be initialized as nested objects (e.g.

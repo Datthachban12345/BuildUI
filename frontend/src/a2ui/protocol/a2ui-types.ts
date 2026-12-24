@@ -65,6 +65,7 @@ export interface UpdateComponentsPayload {
   surfaceId: SurfaceId;
   styles?: string;
   components: A2UIComponentNode[];
+  dataModel?: Record<string, any>;
 }
 
 export interface UpdateDataModelPayload {

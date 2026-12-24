@@ -80,6 +80,7 @@ def catalog_prompt() -> str:
         "- DataTable.props.data: array of plain objects whose keys match columns[].key.",
         '- Button.props.actionPayload: {"targetId": "..."} (required for scroll_to; targetId or url required for navigate).',
         "- Chart.props: chartType ('bar'|'donut'), dataPath, labelKey, valueKey (must reference non-empty dataModel array with non-negative numeric values).",
+        "- updateComponents.dataModel: optional object merged into the current surface; every Chart in that update must reference a non-empty array there with non-negative numeric values.",
         "- Image.props.src: relative path (/..., ./..., ../...) or http(s):// URL only; never data: URIs.",
     ]
     return component_lines + "\n\n" + "\n".join(contracts)

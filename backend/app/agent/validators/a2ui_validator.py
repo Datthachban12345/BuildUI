@@ -449,34 +449,9 @@ class A2UIValidator:
         data_model = payload.get("dataModel", {})
         if not isinstance(data_model, dict):
             return False, "createSurface dataModel must be an object"
-        for comp in components:
-            if comp.get("component") != "Chart":
-                continue
-            props = comp.get("props") or {}
-            records = data_model.get(props.get("dataPath"))
-            if not isinstance(records, list) or not records:
-                return False, f"Chart '{comp['id']}' dataPath must reference a non-empty dataModel array"
-            for record in records:
-                if not isinstance(record, dict) or props["labelKey"] not in record:
-                    return False, f"Chart '{comp['id']}' records must include labelKey '{props['labelKey']}'"
-                label = record[props["labelKey"]]
-                if (
-                    isinstance(label, bool)
-                    or not (
-                        isinstance(label, str) and label.strip()
-                        or isinstance(label, (int, float))
-                    )
-                    or isinstance(label, float) and not math.isfinite(label)
-                ):
-                    return False, f"Chart '{comp['id']}' labels must be non-empty strings or numbers"
-                value = record.get(props["valueKey"])
-                if (
-                    isinstance(value, bool)
-                    or not isinstance(value, (int, float))
-                    or isinstance(value, float) and not math.isfinite(value)
-                    or value < 0
-                ):
-                    return False, f"Chart '{comp['id']}' values must be non-negative numbers at '{props['valueKey']}'"
+        chart_error = cls._validate_chart_data(components, data_model)
+        if chart_error:
+            return False, chart_error
 
         children_by_parent = {cid: children for cid, children in child_references}
 
@@ -499,11 +474,52 @@ class A2UIValidator:
 
         return True, None
 
+    @staticmethod
+    def _validate_chart_data(
+        components: List[Dict[str, Any]],
+        data_model: Dict[str, Any],
+    ) -> Optional[str]:
+        for comp in components:
+            if comp.get("component") != "Chart":
+                continue
+            props = comp.get("props") or {}
+            data_path = props.get("dataPath")
+            label_key = props.get("labelKey")
+            value_key = props.get("valueKey")
+            records = data_model.get(data_path)
+            if not isinstance(records, list) or not records:
+                return f"Chart '{comp['id']}' dataPath must reference a non-empty dataModel array"
+            for record in records:
+                if not isinstance(record, dict) or label_key not in record:
+                    return f"Chart '{comp['id']}' records must include labelKey '{label_key}'"
+                label = record[label_key]
+                if (
+                    isinstance(label, bool)
+                    or not (
+                        isinstance(label, str) and label.strip()
+                        or isinstance(label, (int, float))
+                    )
+                    or isinstance(label, float) and not math.isfinite(label)
+                ):
+                    return f"Chart '{comp['id']}' labels must be non-empty strings or numbers"
+                value = record.get(value_key)
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or isinstance(value, float) and not math.isfinite(value)
+                    or value < 0
+                ):
+                    return f"Chart '{comp['id']}' values must be non-negative numbers at '{value_key}'"
+        return None
+
     @classmethod
     def _validate_update_components(cls, payload: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
         components = payload.get("components")
         if not isinstance(components, list):
             return False, "updateComponents must include a list of 'components'"
+        data_model = payload.get("dataModel", {})
+        if not isinstance(data_model, dict):
+            return False, "updateComponents dataModel must be an object"
 
         parent_by_child: Dict[str, str] = {}
         for comp in components:
@@ -529,7 +545,10 @@ class A2UIValidator:
                         parent_by_child[child] = cid
 
         layout_error = validate_grid_content_fit(components, parent_by_child)
-        return (False, layout_error) if layout_error else (True, None)
+        if layout_error:
+            return False, layout_error
+        chart_error = cls._validate_chart_data(components, data_model)
+        return (False, chart_error) if chart_error else (True, None)
 
     @classmethod
     def _validate_update_data_model(cls, payload: Dict[str, Any]) -> Tuple[bool, Optional[str]]:

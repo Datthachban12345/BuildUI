@@ -120,6 +120,65 @@ def test_chart_requires_nonempty_data_bound_records():
     assert not valid
     assert "labels must be non-empty" in error
 
+
+def test_update_components_chart_requires_valid_data_model():
+    message = {
+        "version": "1.0",
+        "updateComponents": {
+            "surfaceId": "test-surface",
+            "components": [
+                {
+                    "id": "chart",
+                    "component": "Chart",
+                    "props": {
+                        "chartType": "donut",
+                        "dataPath": "purchaseRatio",
+                        "labelKey": "package",
+                        "valueKey": "ratio",
+                    },
+                },
+            ],
+            "dataModel": {
+                "purchaseRatio": [
+                    {"package": "Cơ bản", "ratio": 30},
+                    {"package": "Tiêu chuẩn", "ratio": 50},
+                    {"package": "Đặc biệt", "ratio": 20},
+                ],
+            },
+        },
+    }
+    assert A2UIValidator.validate_message(message) == (True, None)
+
+    message["updateComponents"]["dataModel"]["purchaseRatio"][0]["ratio"] = -1
+    valid, error = A2UIValidator.validate_message(message)
+    assert not valid
+    assert "non-negative numbers" in error
+
+
+def test_update_components_chart_rejects_missing_data():
+    message = {
+        "version": "1.0",
+        "updateComponents": {
+            "surfaceId": "test-surface",
+            "components": [
+                {
+                    "id": "chart",
+                    "component": "Chart",
+                    "props": {
+                        "chartType": "donut",
+                        "dataPath": "purchaseRatio",
+                        "labelKey": "package",
+                        "valueKey": "ratio",
+                    },
+                },
+            ],
+        },
+    }
+    valid, error = A2UIValidator.validate_message(message)
+    assert not valid
+    assert "non-empty dataModel array" in error
+
+
 def test_explicit_chart_requirements_are_reported_when_missing():
     message = {
         "version": "1.0",
